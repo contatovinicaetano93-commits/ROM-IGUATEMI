@@ -35,6 +35,18 @@ describe('matchOfficialCadenceRule', () => {
   it('não classifica corte genérico como masculino', () => {
     expect(matchOfficialCadenceRule('CORTE CONSULTORIA MAURI')?.id).toBe('corte_feminino')
     expect(matchOfficialCadenceRule('CORTE MASCULINO')?.id).toBe('corte_masculino')
+    expect(matchOfficialCadenceRule('CORTE MASC')?.id).toBe('corte_masculino')
+  })
+
+  it('máscara no nome do corte não vira masculino', () => {
+    expect(matchOfficialCadenceRule('CORTE + MÁSCARA - 450')?.id).toBe('corte_feminino')
+    expect(resolveOfficialCadenceDays('CORTE + MÁSCARA - 450')).toBe(150)
+  })
+
+  it('progressiva / escova progressiva não herdam 7d de escova', () => {
+    expect(matchOfficialCadenceRule('Escova progressiva')?.id).toBe('progressiva')
+    expect(resolveOfficialCadenceDays('PROGRESSIVA - 680,00')).toBe(90)
+    expect(resolveOfficialCadenceDays('REDUCAO PROGRESSIVA - 500,00')).toBe(90)
   })
 
   it('abertura antes de coloração genérica', () => {
