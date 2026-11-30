@@ -107,16 +107,31 @@ const RULES: Array<OfficialCadenceRule & { test: (key: string) => boolean }> = [
     id: 'corte_masculino',
     label: 'Corte masculino',
     days: 30,
+    // `\bmasc\b` — não usar includes('masc'): casa "máscara".
     test: (k) =>
       k.includes('barba') ||
       (k.includes('corte') &&
-        (k.includes('masculino') || k.includes('homem') || k.includes('masc'))),
+        (k.includes('masculino') ||
+          k.includes('homem') ||
+          /\bmasc\b/.test(k))),
   },
   {
     id: 'corte_feminino',
     label: 'Corte feminino',
     days: 150,
     test: (k) => k.includes('corte') || k.includes('cabeleir') || k.includes('franja'),
+  },
+  {
+    id: 'progressiva',
+    label: 'Progressiva / queratina',
+    // Não está na tabela operacional curta; 90d evita cair no fallback
+    // tratamento/escova (7d) via "Escova progressiva" / redução.
+    days: 90,
+    test: (k) =>
+      k.includes('progressiva') ||
+      k.includes('queratina') ||
+      k.includes('keratin') ||
+      k.includes('alisamento'),
   },
   {
     id: 'tratamento',
@@ -133,7 +148,7 @@ const RULES: Array<OfficialCadenceRule & { test: (key: string) => boolean }> = [
     id: 'escova',
     label: 'Escova',
     days: 7,
-    test: (k) => k.includes('escova') && !k.includes('progressiva'),
+    test: (k) => k.includes('escova'),
   },
   {
     id: 'babyliss',
