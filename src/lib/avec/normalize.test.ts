@@ -255,12 +255,14 @@ describe('isNailService', () => {
 
 describe('defaultCadenceDaysForCategory', () => {
   it('retorna cadências estáveis por categoria / nome', () => {
-    expect(defaultCadenceDaysForCategory('corte')).toBe(35)
-    expect(defaultCadenceDaysForCategory('coloracao')).toBe(60)
-    expect(defaultCadenceDaysForCategory('tratamento')).toBe(45)
-    expect(defaultCadenceDaysForCategory('bem_estar')).toBe(28)
+    // Fallback de categoria alinhado à tabela oficial ROM (quando o nome não casa).
+    expect(defaultCadenceDaysForCategory('corte')).toBe(150)
+    expect(defaultCadenceDaysForCategory('coloracao')).toBe(15)
+    expect(defaultCadenceDaysForCategory('tratamento')).toBe(7)
+    expect(defaultCadenceDaysForCategory('bem_estar')).toBe(7)
     expect(defaultCadenceDaysForCategory('outro')).toBe(30)
-    expect(defaultCadenceDaysForServiceName('Corte feminino')).toBe(35)
+    // Nome conhecido → mapa oficial (não o fallback de categoria).
+    expect(defaultCadenceDaysForServiceName('Corte feminino')).toBe(150)
     expect(defaultCadenceDaysForServiceName('Atendimento')).toBeNull()
     expect(defaultCadenceDaysForServiceName('Serviço')).toBeNull()
     expect(guessServiceCategory('Hidratação profunda')).toBe('tratamento')
