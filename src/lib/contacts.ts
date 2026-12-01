@@ -182,16 +182,16 @@ async function absorbContact(sql: Sql, survivorId: string, donorId: string): Pro
   `)
   // PK (contact_id, day): descarta dias do doador que o sobrevivente já tem.
   await reassignContactFk(() => sql`
-    delete from comanda_spans d
+    delete from salon_comanda_spans d
     where d.contact_id = ${donorId}::uuid
       and exists (
-        select 1 from comanda_spans s
+        select 1 from salon_comanda_spans s
         where s.contact_id = ${survivorId}::uuid
           and s.day = d.day
       )
   `)
   await reassignContactFk(() => sql`
-    update comanda_spans
+    update salon_comanda_spans
     set contact_id = ${survivorId}::uuid
     where contact_id = ${donorId}::uuid
   `)
