@@ -32,7 +32,7 @@ import {
   CHANNEL_LABEL,
   STATUS_LABEL,
 } from '../../_components/ui'
-import { fmtSchedule, whatsAppUrl, formatCurrency } from '@/lib/salon/format'
+import { SALON_TIMEZONE, fmtSchedule, whatsAppUrl, formatCurrency } from '@/lib/salon/format'
 import { CATEGORY_LABEL } from '@/lib/salon/constants'
 import { apiFetch } from '@/lib/api-client'
 import { useClientSession } from '../../_components/SessionProvider'
@@ -817,14 +817,18 @@ function ContactDetailPageContent() {
                     </td>
                     <td className="py-2.5 pr-2 text-muted">
                       {s.last_done_at
-                        ? new Date(s.last_done_at).toLocaleDateString('pt-BR')
+                        ? new Date(s.last_done_at).toLocaleDateString('pt-BR', {
+                            timeZone: SALON_TIMEZONE,
+                          })
                         : '—'}
                     </td>
                     <td className="py-2.5 pr-2 text-muted">
                       {s.scheduled_at
                         ? fmtSchedule(s.scheduled_at)
                         : s.next_due_at
-                          ? new Date(s.next_due_at).toLocaleDateString('pt-BR')
+                          ? new Date(s.next_due_at).toLocaleDateString('pt-BR', {
+                              timeZone: SALON_TIMEZONE,
+                            })
                           : '—'}
                     </td>
                     <td className="py-2.5">
