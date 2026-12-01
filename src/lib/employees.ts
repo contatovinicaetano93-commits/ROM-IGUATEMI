@@ -6,7 +6,7 @@ import type { FlowRole, RequestArea, User } from '@/lib/flow/types'
 import { defaultAreasForRole, parseAreas, parseRole } from '@/lib/flow/workflow'
 import { AuditLogger } from '@/lib/audit'
 import { hashPassword, MIN_EMPLOYEE_PASSWORD } from '@/lib/intranet/password'
-import { companiesForPanel } from '@/lib/intranet/companies'
+import { companiesForPanel, filterCompanyIdsForFlowUser } from '@/lib/intranet/companies'
 import { ensureIntranetSchema } from '@/lib/intranet/ensure-schema'
 import { ensureGrantableModuleKeyCheck } from '@/lib/intranet/ensure-module-key-check'
 import { extrasBeyondRole, parseGrantableModules, type GrantableModuleKey } from '@/lib/intranet/modules'
@@ -124,7 +124,10 @@ export async function createEmployee(input: {
   }
   const panel = getRomPanelId()
   const allowed = new Set(companiesForPanel(panel).map((c) => c.id))
-  const companyIds = (input.companyIds ?? [...allowed]).filter((id) => allowed.has(id))
+  const companyIds = filterCompanyIdsForFlowUser(
+    (input.companyIds ?? [...allowed]).filter((id) => allowed.has(id)),
+    input.name,
+  )
   if (companyIds.length === 0) throw new Error('Selecione ao menos uma empresa da unidade.')
   const areaIds = parseAreas(input.areaIds ?? [])
   const flowRole = parseRole(input.flow_role)
@@ -303,7 +306,10 @@ export async function updateEmployeeAccess(
   const resolvedRole = parseRole(role)
   const panel = getRomPanelId()
   const allowed = new Set(companiesForPanel(panel).map((item) => item.id))
-  const resolvedCompanies = companyIds.filter((id) => allowed.has(id))
+  const resolvedCompanies = filterCompanyIdsForFlowUser(
+    companyIds.filter((id) => allowed.has(id)),
+    current.name,
+  )
   if (resolvedCompanies.length === 0) throw new Error('Selecione ao menos uma empresa da unidade.')
   const resolvedAreas = defaultAreasForRole(resolvedRole, areaIds)
   if (actor.id === userId && resolvedRole !== 'master') {

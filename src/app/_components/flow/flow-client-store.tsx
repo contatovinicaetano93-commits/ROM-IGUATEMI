@@ -16,6 +16,7 @@ import type {
   Role,
   User,
 } from '@/lib/flow/types'
+import { filterCompaniesForFlowUser } from '@/lib/intranet/companies'
 import { canManageUsers } from '@/lib/flow/workflow'
 
 const COMPANY_KEY = 'rom-flow-company'
@@ -226,7 +227,10 @@ export function FlowClientStoreProvider({ children }: { children: ReactNode }) {
   const accessibleCompanies = useCallback(() => {
     if (!user) return []
     const allowed = new Set(user.companyIds)
-    return db.companies.filter((item) => item.is_active && allowed.has(item.id))
+    return filterCompaniesForFlowUser(
+      db.companies.filter((item) => item.is_active && allowed.has(item.id)),
+      user.name,
+    )
   }, [db.companies, user])
 
   const company = useMemo(

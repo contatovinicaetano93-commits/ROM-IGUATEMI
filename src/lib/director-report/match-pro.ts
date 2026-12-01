@@ -89,12 +89,26 @@ function sharedPrefixLen(a: string, b: string): number {
   return i
 }
 
+/** Prenomes próprios distintos que compartilham prefixo (não apelido). */
+function isDistinctGivenNamePair(short: string, long: string): boolean {
+  const pairs: Array<[string, string]> = [
+    ['mauri', 'mauricio'],
+    ['maura', 'mauricio'],
+    ['maura', 'mauricia'],
+  ]
+  return pairs.some(([s, l]) => short === s && long === l)
+}
+
 /** Prenome / apelido vs primeiro token do nome completo. */
 export function firstNameCompatible(nick: string, first: string, minPrefix = 3): boolean {
   if (!nick || !first) return false
   if (nick === first) return true
   const [short, long] = nick.length <= first.length ? [nick, first] : [first, nick]
-  if (long.startsWith(short) && short.length >= minPrefix) return true
+  if (long.startsWith(short) && short.length >= minPrefix) {
+    // Mauri≠Maurício — pares explícitos (não bloquear patri↔patricia / leti↔leticia).
+    if (isDistinctGivenNamePair(short, long)) return false
+    return true
+  }
   if (long.endsWith(short) && short.length >= 4) return true
   // manu↔manoel: prefixo compartilhado ≥60% do apelido (evita jander↔janaina = 50%)
   if (short.length >= 4 && long.length >= 4) {

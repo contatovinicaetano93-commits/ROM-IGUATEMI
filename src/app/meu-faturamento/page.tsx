@@ -26,6 +26,7 @@ type Payload = {
   reference_day: string | null
   commission_reference_day: string | null
   discount_reference_day: string | null
+  latest_available_month: string | null
   avec_pro_id: string | null
   link_name: string | null
   linked: boolean
@@ -127,7 +128,30 @@ function MeuFaturamentoPageContent() {
       .then(async (res) => {
         const json = await res.json()
         if (!res.ok) throw new Error(json.error ?? 'Falha ao carregar')
-        if (!cancelled) setData(json.data as Payload)
+        if (cancelled) return
+        const payload = json.data as Payload
+        // Mês corrente sem snapshot (sync Avec atrás): cai no último mês com P1/8123.
+        const userPickedMonth = Boolean(searchParams.get('month'))
+        const latest = payload.latest_available_month
+        const emptyMonth =
+          !payload.reference_day &&
+          !payload.commission_reference_day &&
+          payload.revenue == null &&
+          payload.net_payable == null
+        if (
+          !userPickedMonth &&
+          emptyMonth &&
+          latest &&
+          latest !== month &&
+          month === currentMonthKey()
+        ) {
+          setMonth(latest)
+          const params = new URLSearchParams(searchParams.toString())
+          params.set('month', latest)
+          router.replace(`${pathname}?${params.toString()}`)
+          return
+        }
+        setData(payload)
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Falha ao carregar')
@@ -135,7 +159,7 @@ function MeuFaturamentoPageContent() {
     return () => {
       cancelled = true
     }
-  }, [month])
+  }, [month, pathname, router, searchParams])
 
   function onMonthChange(next: string) {
     if (!/^\d{4}-\d{2}$/.test(next)) return
@@ -404,7 +428,10 @@ function MeuFaturamentoPageContent() {
           </p>
         ) : !data.commission_reference_day && !data.reference_day ? (
           <p className="text-sm text-muted">
-            Nome no Avec preenchido, mas sem snapshot P1/8123 para {data.month ?? month}.
+            Nome no Avec preenchido, mas sem snapshot P1/8123 para {data.month ?? month}
+            {data.latest_available_month && data.latest_available_month !== (data.month ?? month)
+              ? ` (último disponível: ${data.latest_available_month} — troque o mês acima).`
+              : ' — sync Avec pode estar atrasado.'}
           </p>
         ) : (
           <p className="text-sm text-muted">
