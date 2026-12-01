@@ -12,9 +12,37 @@ import {
 import {
   getLatestSalonCommissionsDaily,
   getSalonCommissionsDailyNear,
+  type SalonCommissionsDaily,
 } from '@/lib/salon/commission-metrics'
-import { getLatestSalonP1Daily, getSalonP1DailyNear } from '@/lib/salon/p1-metrics'
+import {
+  getLatestSalonP1Daily,
+  getSalonP1DailyNear,
+  type SalonP1Daily,
+} from '@/lib/salon/p1-metrics'
 import { monthToDateRange } from '@/lib/salon/period-analytics'
+
+/**
+ * Snapshot do mês pedido. Near+skew serve o mês corrente (MTD).
+ * Mês fechado / sync parado no meio do mês: aceita o último dia
+ * daquele YYYY-MM mesmo fora do skew de 14d vs fim do mês.
+ */
+async function p1SnapshotForMonth(month: string): Promise<SalonP1Daily | null> {
+  const { to } = monthToDateRange(month)
+  const near = await getSalonP1DailyNear(to, { maxSkewDays: 14 })
+  if (near?.day.startsWith(`${month}-`)) return near
+  const inMonth = await getSalonP1DailyNear(to)
+  return inMonth?.day.startsWith(`${month}-`) ? inMonth : null
+}
+
+async function commissionSnapshotForMonth(
+  month: string,
+): Promise<SalonCommissionsDaily | null> {
+  const { to } = monthToDateRange(month)
+  const near = await getSalonCommissionsDailyNear(to, { maxSkewDays: 14 })
+  if (near?.day.startsWith(`${month}-`)) return near
+  const inMonth = await getSalonCommissionsDailyNear(to)
+  return inMonth?.day.startsWith(`${month}-`) ? inMonth : null
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -32,19 +60,19 @@ export async function GET(req: NextRequest) {
       auth.session.displayName ||
       auth.session.user
 
-    const p1Snapshot = month
-      ? await getSalonP1DailyNear(monthToDateRange(month).to, { maxSkewDays: 14 })
-      : await getLatestSalonP1Daily()
+    const p1Snapshot = month ? await p1SnapshotForMonth(month) : await getLatestSalonP1Daily()
 
     const commissionSnapshot = month
-      ? await getSalonCommissionsDailyNear(monthToDateRange(month).to, { maxSkewDays: 14 })
+      ? await commissionSnapshotForMonth(month)
       : await getLatestSalonCommissionsDaily()
 
-    // Último snapshot real (sync pode estar atrás do mês selecionado).
-    const latestP1 = p1Snapshot ?? (await getLatestSalonP1Daily())
-    const latestCommission = commissionSnapshot ?? (await getLatestSalonCommissionsDaily())
+    // Sempre o último snapshot absoluto — base do fallback de mês na UI.
+    const absoluteLatestP1 = await getLatestSalonP1Daily()
+    const absoluteLatestCommission = await getLatestSalonCommissionsDaily()
     const latestAvailableMonth =
-      latestP1?.day.slice(0, 7) ?? latestCommission?.day.slice(0, 7) ?? null
+      absoluteLatestP1?.day.slice(0, 7) ??
+      absoluteLatestCommission?.day.slice(0, 7) ??
+      null
 
     // BR: p1-metrics / commission-metrics já normalizam via asJsonArray (paridade IG)
     const professionals = p1Snapshot?.professionals ?? []
