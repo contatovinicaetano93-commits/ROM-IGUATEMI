@@ -40,10 +40,17 @@ export async function GET(req: NextRequest) {
       ? await getSalonCommissionsDailyNear(monthToDateRange(month).to, { maxSkewDays: 14 })
       : await getLatestSalonCommissionsDaily()
 
-    // IG: p1-metrics / commission-metrics já normalizam via asJsonArray
+    // Último snapshot real (sync pode estar atrás do mês selecionado).
+    const latestP1 = p1Snapshot ?? (await getLatestSalonP1Daily())
+    const latestCommission = commissionSnapshot ?? (await getLatestSalonCommissionsDaily())
+    const latestAvailableMonth =
+      latestP1?.day.slice(0, 7) ?? latestCommission?.day.slice(0, 7) ?? null
+
+    // BR: p1-metrics / commission-metrics já normalizam via asJsonArray (paridade IG)
     const professionals = p1Snapshot?.professionals ?? []
     const commissionRows = commissionSnapshot?.professionals ?? []
 
+    // Preferir Nome no Avec; avec_pro_id só alimenta 0029 (abaixo).
     const metrics = resolveMeuFaturamento(professionals, linkName)
     const commission = resolveMeuComissao(commissionRows, linkName)
 
@@ -64,6 +71,7 @@ export async function GET(req: NextRequest) {
       reference_day: p1Snapshot?.day ?? null,
       commission_reference_day: commissionSnapshot?.day ?? null,
       discount_reference_day: discounts.reference_day,
+      latest_available_month: latestAvailableMonth,
       avec_pro_id: avecProId,
       link_name: linkName || null,
       linked: isMeuFaturamentoLinked(employee),

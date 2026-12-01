@@ -34,9 +34,9 @@ export function proNameTokens(key: string): string[] {
   return key.split(/\s+/).filter(Boolean)
 }
 
-/** Tokens úteis para match (ignora de/da/do…). Mantém letra sola — inicial, não partícula. */
+/** Tokens úteis para match (ignora de/da/do…). */
 export function significantNameTokens(key: string): string[] {
-  return proNameTokens(key).filter((t) => t.length === 1 || !NAME_PARTICLES.has(t))
+  return proNameTokens(key).filter((t) => !NAME_PARTICLES.has(t))
 }
 
 /** Primeiro + último token — útil quando 0021 manda nome completo e 0126 manda apelido+sobrenome. */
@@ -82,11 +82,14 @@ function editDistanceAtMost1(a: string, b: string): boolean {
   return true
 }
 
-function sharedPrefixLen(a: string, b: string): number {
-  const n = Math.min(a.length, b.length)
-  let i = 0
-  while (i < n && a[i] === b[i]) i++
-  return i
+/** Paulo/Paula, Mario/Maria, Alexandre/Alexandra — 1 letra de gênero, pessoas distintas. */
+function genderedGivenNamePair(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  if (a.slice(0, -1) !== b.slice(0, -1)) return false
+  const x = a[a.length - 1]!
+  const y = b[b.length - 1]!
+  const pair = x < y ? `${x}${y}` : `${y}${x}`
+  return pair === 'ae' || pair === 'ao'
 }
 
 /** Prenome / apelido vs primeiro token do nome completo. */
@@ -94,14 +97,27 @@ export function firstNameCompatible(nick: string, first: string, minPrefix = 3):
   if (!nick || !first) return false
   if (nick === first) return true
   const [short, long] = nick.length <= first.length ? [nick, first] : [first, nick]
-  if (long.startsWith(short) && short.length >= minPrefix) return true
-  if (long.endsWith(short) && short.length >= 4) return true
-  // manu↔manoel: prefixo compartilhado ≥60% do apelido (evita jander↔janaina = 50%)
-  if (short.length >= 4 && long.length >= 4) {
-    const shared = sharedPrefixLen(short, long)
-    if (shared >= 3 && shared / short.length >= 0.6) return true
+  const extra = long.length - short.length
+  // Truncagem (dani↔daniela, rafa↔rafael, jander↔janderson). Apelido curto (≤4)
+  // ou expansão tipicamente de apelido (+son/ela/…) — evita mauri↔mauricio e maria↔mariana.
+  if (extra >= 1 && long.startsWith(short) && short.length >= minPrefix) {
+    if (short.length <= 4) return true
+    const rem = long.slice(short.length)
+    // Continuação de prenome distinto (Mauricio, Fabricio…), não apelido.
+    if (/^(cio|cia)\b/.test(rem) || rem === 'cio' || rem === 'cia') return false
+    if (extra >= 3) return true
   }
-  if (short.length >= 5 && long.length >= 5 && editDistanceAtMost1(short, long)) return true
+  if (extra >= 2 && long.endsWith(short) && short.length >= 4) return true
+  // manu↔manoel: apelido fonético, não é truncagem (manu não prefixa manoel).
+  if (short === 'manu' && long === 'manoel') return true
+  if (
+    short.length >= 5 &&
+    long.length >= 5 &&
+    editDistanceAtMost1(short, long) &&
+    !genderedGivenNamePair(short, long)
+  ) {
+    return true
+  }
   return false
 }
 
@@ -117,18 +133,9 @@ export function surnameCompatible(a: string, b: string): boolean {
 
 const LEADING_COMPOUND = new Set(['maria', 'jose', 'ana', 'paulo', 'joao', 'luis', 'luiz'])
 
-function primaryFirstToken(
-  tokens: string[],
-  keepFirst?: string,
-): { first: string; rest: string[] } {
+function primaryFirstToken(tokens: string[]): { first: string; rest: string[] } {
   if (tokens.length === 0) return { first: '', rest: [] }
-  // "Ana Paula" / "Maria Clara": o prenome útil é o 2º token — salvo quando o
-  // apelido ancora no composto (ANA.D, MARIA.C).
-  if (
-    tokens.length >= 2 &&
-    LEADING_COMPOUND.has(tokens[0]!) &&
-    tokens[0] !== keepFirst
-  ) {
+  if (tokens.length >= 2 && LEADING_COMPOUND.has(tokens[0]!)) {
     return { first: tokens[1]!, rest: tokens.slice(2) }
   }
   return { first: tokens[0]!, rest: tokens.slice(1) }
@@ -164,8 +171,7 @@ export function namesLooselyMatch(aKey: string, bKey: string): boolean {
   if (ta.length === 0 || tb.length === 0) return false
 
   const [shorter, longer] = ta.length <= tb.length ? [ta, tb] : [tb, ta]
-  const shortFirst = shorter[0]!
-  const { first: longFirst } = primaryFirstToken(longer, shortFirst)
+  const { first: longFirst } = primaryFirstToken(longer)
 
   // Apelido único (JANDER) ou colado (GABRIELPERTANELA).
   if (shorter.length === 1) {
@@ -190,6 +196,7 @@ export function namesLooselyMatch(aKey: string, bKey: string): boolean {
     return firstNameCompatible(nick, longFirst)
   }
 
+  const shortFirst = shorter[0]!
   const shortRest = shorter.slice(1)
   // Com sobrenome extra, aceita prefixo curto (lu↔luiza, ma↔marina).
   if (!firstNameCompatible(shortFirst, longFirst, shortRest.length > 0 ? 2 : 3)) return false
@@ -265,31 +272,6 @@ export type OccupancyMergeable = {
   occupancy: number | null
 }
 
-/** Mais tokens (e nome mais longo) = apelido 0126 mais específico. */
-function occupancyClaimScore(name: string): number {
-  const key = occupancyMergeKey(name)
-  return significantNameTokens(key).length * 100 + key.length
-}
-
-/** Um órfão, ou o único com score estritamente maior — empate não inventa dono. */
-function uniqueBestOccupancyClaim<T extends OccupancyMergeable>(claimants: T[]): T | null {
-  if (claimants.length === 1) return claimants[0]!
-  let best: T | null = null
-  let bestScore = -1
-  let tied = false
-  for (const c of claimants) {
-    const score = occupancyClaimScore(c.name)
-    if (score > bestScore) {
-      best = c
-      bestScore = score
-      tied = false
-    } else if (score === bestScore) {
-      tied = true
-    }
-  }
-  return tied ? null : best
-}
-
 /**
  * Funde linhas órfãs de lotação (0126 apelido, sem faturamento) nas linhas de
  * faturamento (0021). Usado no sync e na leitura — corrige snapshots já gravados.
@@ -313,21 +295,12 @@ export function coalesceProfessionalsOccupancy<T extends OccupancyMergeable>(pro
     if (!prev || p.revenue > prev.revenue) byPro.set(key, p)
   }
 
-  const claims = new Map<T, T[]>()
+  const consumed = new Set<T>()
   for (const orphan of orphans) {
     const hit = findNearProInMap(byPro, orphan.name)
     if (!hit) continue
-    const list = claims.get(hit.value)
-    if (list) list.push(orphan)
-    else claims.set(hit.value, [orphan])
-  }
-
-  const consumed = new Set<T>()
-  for (const [pro, claimants] of claims) {
-    const winner = uniqueBestOccupancyClaim(claimants)
-    if (!winner) continue
-    if (pro.occupancy == null) pro.occupancy = winner.occupancy
-    consumed.add(winner)
+    if (hit.value.occupancy == null) hit.value.occupancy = orphan.occupancy
+    consumed.add(orphan)
   }
 
   const leftoverOrphans = orphans.filter((o) => !consumed.has(o))

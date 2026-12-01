@@ -16,6 +16,7 @@ import type {
   Role,
   User,
 } from '@/lib/flow/types'
+import { filterCompaniesForFlowUser } from '@/lib/intranet/companies'
 import { canManageUsers } from '@/lib/flow/workflow'
 
 const COMPANY_KEY = 'rom-flow-company'
@@ -31,28 +32,55 @@ const EMPTY_DB: Database = {
   emailLogs: [],
 }
 
-function readAuditChanges(raw: unknown): Record<string, unknown> {
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    return raw as Record<string, unknown>
-  }
+type AuditApiItem = {
+  id: string
+  username: string
+  action: string
+  resource: string
+  created_at: string
+  changes?: Record<string, unknown> | string | null
+}
+
+function parseAuditChanges(raw: AuditApiItem['changes']): Record<string, unknown> {
+  if (!raw) return {}
   if (typeof raw === 'string') {
     try {
       const parsed = JSON.parse(raw) as unknown
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>
-      }
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {}
     } catch {
       return {}
     }
   }
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw
   return {}
 }
 
-function stringifyAuditChange(value: unknown): string {
+function auditDelta(changes: Record<string, unknown>, key: 'from' | 'to'): string {
+  const value = changes[key]
   if (value == null) return ''
-  if (typeof value === 'string') return value
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
-  return ''
+  return typeof value === 'string' ? value : JSON.stringify(value)
+}
+
+function mapAuditLogs(logs: AuditApiItem[], users: User[]): AuditLog[] {
+  return logs.map((item) => {
+    const username = item.username ?? ''
+    const needle = username.toLowerCase()
+    const actor = users.find(
+      (person) => person.id === username || person.email.toLowerCase() === needle,
+    )
+    const changes = parseAuditChanges(item.changes)
+    return {
+      id: item.id,
+      user: actor?.id ?? username,
+      action: mapAuditAction(item.action),
+      resource: item.resource,
+      before: auditDelta(changes, 'from'),
+      after: auditDelta(changes, 'to'),
+      created: item.created_at,
+    }
+  })
 }
 
 function mapAuditAction(action: string): AuditAction {
@@ -163,35 +191,12 @@ export function FlowClientStoreProvider({ children }: { children: ReactNode }) {
 
   const reload = useCallback(async () => {
     const boot = await api<FlowBootstrap>('/api/flow')
+    const users = boot.users?.length ? boot.users : [boot.user]
     let auditLogs: AuditLog[] = []
     if (canManageUsers(boot.user.role)) {
       try {
-        const audit = await api<{
-          logs: Array<{
-            id: string
-            username: string
-            action: string
-            resource: string
-            created_at: string
-            changes?: unknown
-          }>
-        }>('/api/flow/audit')
-        const people = boot.users?.length ? boot.users : [boot.user]
-        auditLogs = (audit.logs ?? []).map((item) => {
-          const actor = people.find(
-            (person) => person.email.toLowerCase() === item.username.toLowerCase(),
-          )
-          const changes = readAuditChanges(item.changes)
-          return {
-            id: item.id,
-            user: actor?.id ?? item.username,
-            action: mapAuditAction(item.action),
-            resource: item.resource,
-            before: stringifyAuditChange(changes.from ?? changes.before),
-            after: stringifyAuditChange(changes.to ?? changes.after),
-            created: item.created_at,
-          }
-        })
+        const audit = await api<{ logs: AuditApiItem[] }>('/api/flow/audit')
+        auditLogs = mapAuditLogs(audit.logs ?? [], users)
       } catch {
         auditLogs = []
       }
@@ -201,7 +206,7 @@ export function FlowClientStoreProvider({ children }: { children: ReactNode }) {
       revision: 1,
       companies: boot.companies,
       categories: boot.categories,
-      users: boot.users?.length ? boot.users : [boot.user],
+      users,
       invitations: [],
       expenses: boot.expenses,
       auditLogs,
@@ -210,8 +215,7 @@ export function FlowClientStoreProvider({ children }: { children: ReactNode }) {
     setCompanyId((current) => {
       const stored = typeof window !== 'undefined' ? window.localStorage.getItem(COMPANY_KEY) : null
       const allowed = new Set(boot.user.companyIds)
-      const fromStore = boot.companies.filter((item) => allowed.has(item.id))
-      const pool = fromStore.length ? fromStore : boot.companies
+      const pool = boot.companies.filter((item) => allowed.has(item.id))
       if (current && pool.some((item) => item.id === current)) return current
       if (stored && pool.some((item) => item.id === stored)) return stored
       return pool.length === 1 ? pool[0].id : null
@@ -226,7 +230,11 @@ export function FlowClientStoreProvider({ children }: { children: ReactNode }) {
   const accessibleCompanies = useCallback(() => {
     if (!user) return []
     const allowed = new Set(user.companyIds)
-    return db.companies.filter((item) => item.is_active && allowed.has(item.id))
+    // Defensa extra: Henrique e Romeo só para Henrique Tenório / Romeu.
+    return filterCompaniesForFlowUser(
+      db.companies.filter((item) => item.is_active && allowed.has(item.id)),
+      user.name,
+    )
   }, [db.companies, user])
 
   const company = useMemo(
