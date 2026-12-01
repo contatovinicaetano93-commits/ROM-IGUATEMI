@@ -23,7 +23,9 @@ export type ServiceLastDoneFilter = {
   lastDoneTo?: string | null
   /**
    * Quando setado, só conta serviços desse profissional
-   * (variantes Avec já resolvidas pelo caller).
+   * (variantes Avec já resolvidas pelo caller, inclusive nome combinado
+   * `"ALINE,ROMEU FELIPE"`). Lista vazia não abre o filtro: sem isso a
+   * última vez vira a de outro profissional. `null` = sem filtro de pro.
    */
   professionalNameVariants?: readonly string[] | null
 }
@@ -45,10 +47,13 @@ export async function listServiceFamilyOptions(opts?: {
 }): Promise<ServiceFamilyOption[]> {
   const sql = getSql()
   const contactIds = opts?.contactIds?.filter(Boolean) ?? null
-  const proVariants = opts?.professionalNameVariants?.map((n) => n.trim()).filter(Boolean) ?? null
+  const rawProVariants = opts?.professionalNameVariants
+  const proVariants =
+    rawProVariants == null ? null : rawProVariants.map((n) => n.trim()).filter(Boolean)
   const limit = Math.min(Math.max(1, opts?.limit ?? 40), 80)
 
   if (contactIds && contactIds.length === 0) return []
+  if (proVariants && proVariants.length === 0) return []
 
   let rows: ServiceNameCountRow[]
   if (contactIds && proVariants && proVariants.length > 0) {
@@ -123,8 +128,11 @@ export async function mapContactsByServiceLastDone(
 
   const from = isIsoDay(filter.lastDoneFrom) ? filter.lastDoneFrom : null
   const to = isIsoDay(filter.lastDoneTo) ? filter.lastDoneTo : null
+  const rawProVariants = filter.professionalNameVariants
   const proVariants =
-    filter.professionalNameVariants?.map((n) => n.trim()).filter(Boolean) ?? null
+    rawProVariants == null ? null : rawProVariants.map((n) => n.trim()).filter(Boolean)
+  // [] é filtro de pro sem nome — não cair no ramo sem escopo.
+  if (proVariants && proVariants.length === 0) return out
 
   const sql = getSql()
   let rows: ServiceDoneRow[]

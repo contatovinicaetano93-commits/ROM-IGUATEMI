@@ -1173,9 +1173,7 @@ function ContatosPageContent() {
         <NewContactSheet
           onClose={() => setFormOpen(false)}
           onCreated={(createdName) => {
-            setIgnoreUrlFilters(true)
-            setLoading(true)
-            setMode('search')
+            selectProShell('buscar')
             setQuery(createdName)
             setDebouncedQuery(createdName.trim())
           }}

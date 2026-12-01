@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  isOfficialNoCycleServiceName,
   matchOfficialCadenceRule,
   resolveOfficialCadenceDays,
   shouldApplyOfficialCadence,
@@ -24,6 +25,16 @@ describe('resolveOfficialCadenceDays', () => {
   it('Make e placeholders oficiais sem ciclo', () => {
     expect(resolveOfficialCadenceDays('Make social')).toBeNull()
     expect(resolveOfficialCadenceDays('Maquiagem noiva')).toBeNull()
+    expect(isOfficialNoCycleServiceName('Make social')).toBe(true)
+    expect(isOfficialNoCycleServiceName('MAKE UP NOIVA')).toBe(true)
+    expect(isOfficialNoCycleServiceName('Maquiagem noiva')).toBe(true)
+  })
+
+  it('null de Make não é cadência ausente — máscara, Atendimento e desconhecido ficam de fora', () => {
+    expect(isOfficialNoCycleServiceName('CORTE + MÁSCARA - 450')).toBe(false)
+    expect(isOfficialNoCycleServiceName('Atendimento')).toBe(false)
+    expect(isOfficialNoCycleServiceName('Pacote VIP misterioso')).toBe(false)
+    expect(isOfficialNoCycleServiceName('CORTE - 380,00')).toBe(false)
   })
 
   it('nome desconhecido → undefined (fallback categoria)', () => {

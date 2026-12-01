@@ -112,11 +112,7 @@ export async function GET(req: NextRequest) {
     const ownedIds = proScope ? await listContactIdsOwnedByProfessional(proScope) : null
 
     if (serviceOptionsOnly) {
-      const variants = proScope
-        ? (await listMatchingProfessionalNameVariants(proScope)).filter(
-            (name) => !/[,;/|]/.test(name),
-          )
-        : null
+      const variants = proScope ? await listMatchingProfessionalNameVariants(proScope) : null
       const options = await listServiceFamilyOptions({
         contactIds: ownedIds,
         professionalNameVariants: variants,
@@ -147,7 +143,7 @@ export async function GET(req: NextRequest) {
           professional_scope: proScope,
         })
       }
-      const cacheKey = `contacts:queue-counts:v8:ch=${channel ?? ''}:day=${day ?? 'today'}`
+      const cacheKey = `contacts:queue-counts:v9:ch=${channel ?? ''}:day=${day ?? 'today'}`
       const queues = await cachedFetch(
         cacheKey,
         () => countContactQueues({ channel, day }),
@@ -181,7 +177,7 @@ export async function GET(req: NextRequest) {
     }
 
     if (withoutCadence) {
-      const cacheKey = `contacts:no-cadence:v1:lim=${limit}:ch=${channel ?? ''}:pro=${proScope ?? ''}`
+      const cacheKey = `contacts:no-cadence:v2:lim=${limit}:ch=${channel ?? ''}:pro=${proScope ?? ''}`
       const result = await cachedFetch(
         cacheKey,
         async () => {
@@ -295,9 +291,7 @@ export async function GET(req: NextRequest) {
       let scopedIds = ownedIds
       let lastDoneById: Map<string, string> | null = null
       if (serviceFamily) {
-        const variants = (await listMatchingProfessionalNameVariants(proScope)).filter(
-          (name) => !/[,;/|]/.test(name),
-        )
+        const variants = await listMatchingProfessionalNameVariants(proScope)
         const filtered = await filterContactIdsByServiceLastDone(ownedIds, {
           serviceFamily,
           lastDoneFrom,
@@ -313,7 +307,8 @@ export async function GET(req: NextRequest) {
           limit,
           query,
           pendingOnly: serviceFamily ? false : pendingOnly,
-          orderBy: serviceFamily ? 'name' : sort === 'name' ? 'name' : 'urgency',
+          // Ids do filtro já vêm pela última visita. Nome + limit cortava o alfabeto.
+          orderBy: serviceFamily ? 'ids' : sort === 'name' ? 'name' : 'urgency',
           urgencyQueue: serviceFamily ? null : urgencyQueue,
         }),
         countOwnedUrgencyQueues(ownedIds),

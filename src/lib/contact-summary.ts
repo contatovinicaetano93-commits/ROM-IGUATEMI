@@ -1,6 +1,6 @@
 import { totalForUrgencyQueue } from '@/lib/contact-owned-urgency'
 import { CONTACT_STATUSES, type ContactRow, type ContactStatus } from '@/lib/contacts'
-import { getSql } from '@/lib/db'
+import { getSql, type Sql } from '@/lib/db'
 import type { ClientService } from '@/lib/services'
 import { DUE_SOON_DAYS, NOVOS_WINDOW_DAYS, SCHEDULED_SOON_DAYS } from '@/lib/salon/constants'
 import { todayIso, toSalonDateIso } from '@/lib/salon/format'
@@ -58,8 +58,9 @@ export interface ContactQueueCounts extends UrgencyQueueCounts {
   /** Passou da janela Novos e segue sem next_due — fora do funil de cadência. */
   sem_servicos: number
   /**
-   * Reativar → Sem cadência: tem visita (`last_done_at`), mas nenhum serviço ativo
-   * gera `next_due` (cadência nula ou nome placeholder tipo Atendimento).
+   * Reativar → Sem cadência: tem visita (`last_done_at`) que ainda pede ciclo,
+   * mas nenhum serviço ativo gera `next_due` (cadência nula ou placeholder
+   * tipo Atendimento). Make oficial (`days: null`) não entra — não é cadência ausente.
    */
   no_cadence: number
   /**
@@ -827,8 +828,47 @@ export async function countBaseAtiva(): Promise<number> {
 }
 
 /**
+ * Visita feita que ainda pede ciclo (não é Make oficial sem ciclo).
+ * `days: null` na tabela oficial não é cadência ausente — cliente só de Make
+ * fica fora de Sem ritmo. Placeholder Atendimento continua na fila.
+ * Padrões alinhados a OFFICIAL_NO_CYCLE_KEY_* em cadence-official.
+ */
+function sqlExistsVisitNeedingCadence(sql: Sql) {
+  return sql`exists (
+    select 1
+    from client_services cs
+    cross join lateral (
+      select btrim(
+        regexp_replace(
+          lower(
+            translate(
+              btrim(coalesce(cs.name, '')),
+              'ÁÀÂÃÄáàâãäÉÈÊËéèêëÍÌÎÏíìîïÓÒÔÕÖóòôõöÚÙÛÜúùûüÇçÑñ',
+              'AAAAAaaaaaEEEEeeeeIIIIiiiiOOOOOoooooUUUUuuuuCcNn'
+            )
+          ),
+          '[^a-z0-9]+',
+          ' ',
+          'g'
+        )
+      ) as key
+    ) norm
+    where cs.contact_id = c.id
+      and cs.active = true
+      and cs.last_done_at is not null
+      and not (
+        norm.key ~ '(^| )make( |$)'
+        or norm.key like '%maquiagem%'
+        or norm.key like '%makeup%'
+        or norm.key like '%make up%'
+      )
+  )`
+}
+
+/**
  * Inventário com visita, sem ritmo de reativação.
  * Diferente de Sem serviço: aqui já houve `last_done_at` (inclui Avec backfill / Atendimento).
+ * Make com `cadence_days` null (sem ciclo oficial) não entra.
  */
 export async function countContactsWithoutCadence(opts?: {
   channel?: string | null
@@ -847,10 +887,7 @@ export async function countContactsWithoutCadence(opts?: {
           and c.status <> 'importado'
           and (${channel}::text is null or c.channel = ${channel})
           and c.id in ${sql(ids)}
-          and exists (
-            select 1 from client_services cs
-            where cs.contact_id = c.id and cs.active = true and cs.last_done_at is not null
-          )
+          and ${sqlExistsVisitNeedingCadence(sql)}
           and not exists (
             select 1 from client_services cs
             where cs.contact_id = c.id
@@ -867,10 +904,7 @@ export async function countContactsWithoutCadence(opts?: {
           and c.status <> 'perdido'
           and c.status <> 'importado'
           and (${channel}::text is null or c.channel = ${channel})
-          and exists (
-            select 1 from client_services cs
-            where cs.contact_id = c.id and cs.active = true and cs.last_done_at is not null
-          )
+          and ${sqlExistsVisitNeedingCadence(sql)}
           and not exists (
             select 1 from client_services cs
             where cs.contact_id = c.id
@@ -910,6 +944,7 @@ export async function listContactsWithoutCadence(opts?: {
           and c.status <> 'importado'
           and (${channel}::text is null or c.channel = ${channel})
           and c.id in ${sql(ids)}
+          and ${sqlExistsVisitNeedingCadence(sql)}
           and not exists (
             select 1 from client_services cs
             where cs.contact_id = c.id
@@ -933,6 +968,7 @@ export async function listContactsWithoutCadence(opts?: {
           and c.status <> 'perdido'
           and c.status <> 'importado'
           and (${channel}::text is null or c.channel = ${channel})
+          and ${sqlExistsVisitNeedingCadence(sql)}
           and not exists (
             select 1 from client_services cs
             where cs.contact_id = c.id
@@ -1057,7 +1093,8 @@ export async function listContactsOwnedByIds(
   opts?: {
     limit?: number
     query?: string | null
-    orderBy?: 'urgency' | 'name'
+    /** `ids` mantém a ordem de `ownedContactIds` (ex.: última visita, mais recente primeiro). */
+    orderBy?: 'urgency' | 'name' | 'ids'
     pendingOnly?: boolean
     urgencyQueue?: 'overdue' | 'due_soon' | 'scheduled' | null
   },
@@ -1096,7 +1133,13 @@ export async function listContactsOwnedByIds(
   else if (queue === 'due_soon') items = items.filter((c) => c.overdue === 0 && c.due_soon > 0)
   else if (queue === 'scheduled') items = items.filter((c) => c.scheduled_soon > 0)
 
-  if (opts?.orderBy === 'name' && !opts?.pendingOnly && !queue) {
+  if (opts?.orderBy === 'ids') {
+    const rank = new Map(ownedContactIds.map((id, index) => [id, index]))
+    items = [...items].sort(
+      (a, b) =>
+        (rank.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+    )
+  } else if (opts?.orderBy === 'name' && !opts?.pendingOnly && !queue) {
     items = [...items].sort((a, b) =>
       (a.name ?? '').localeCompare(b.name ?? '', 'pt-BR', { sensitivity: 'base' }),
     )
