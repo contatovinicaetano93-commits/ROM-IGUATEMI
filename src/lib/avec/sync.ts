@@ -621,8 +621,9 @@ async function snapshotReport(
 }
 
 /**
- * Dedupa upserts no batch do sync: mesmo telefone (ou mesmo avec id) reusa a
- * mesma Promise encadeada — evita corrida contacts_phone_idx dentro do relatório.
+ * Dedupa upserts no batch do sync: telefone e avec do mesmo cliente compartilham
+ * a fila — evita corrida contacts_phone_idx quando uma linha vem só com avec e
+ * outra com phone+avec.
  */
 function createBatchContactUpserter() {
   const chains = new Map<string, Promise<ContactRow>>()
@@ -632,14 +633,20 @@ function createBatchContactUpserter() {
   ): Promise<ContactRow> {
     const phone = resolveUpsertPhone(input.phone)
     const avec = input.avecClientId?.trim() || null
-    const key = phone ? `p:${phone}` : avec ? `a:${avec}` : null
-    if (!key) return upsertContact(input)
+    const keys = [
+      phone ? `p:${phone}` : null,
+      avec ? `a:${avec}` : null,
+    ].filter((key): key is string => key != null)
+    if (keys.length === 0) return upsertContact(input)
 
-    const prev = chains.get(key)
-    // then(fn, fn): após rejeição a cadeia continua (mesmo padrão de withUpsertKey).
+    const prevs = keys
+      .map((key) => chains.get(key))
+      .filter((prev): prev is Promise<ContactRow> => prev != null)
+    const gate = prevs.length > 0 ? Promise.all(prevs) : Promise.resolve([] as ContactRow[])
+    // then(fn, fn): após rejeição a cadeia continua (mesmo padrão de withUpsertKeys).
     const run = () => upsertContact(input)
-    const next = (prev ?? Promise.resolve()).then(run, run)
-    chains.set(key, next)
+    const next = gate.then(run, run)
+    for (const key of keys) chains.set(key, next)
     return next
   }
 }

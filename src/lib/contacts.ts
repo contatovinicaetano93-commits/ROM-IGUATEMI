@@ -72,16 +72,35 @@ export interface ContactRow {
 /** Serializa upserts do mesmo telefone/avec no mesmo processo (Promise.all agenda+atendidos). */
 const upsertChains = new Map<string, Promise<unknown>>()
 
-function withUpsertKey<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = upsertChains.get(key) ?? Promise.resolve()
-  const next = prev.then(fn, fn)
-  upsertChains.set(
-    key,
-    next.then(
-      () => undefined,
-      () => undefined,
-    ),
+/**
+ * Telefone e avec no mesmo upsert precisam compartilhar a fila —
+ * senão `phone:+55…` corre em paralelo com `avec:123` do mesmo cliente
+ * e estoura contacts_phone_idx / contacts_avec_client_id_idx.
+ */
+export function contactUpsertLockKeys(
+  phone: string | null | undefined,
+  avecClientId: string | null | undefined,
+): string[] {
+  const keys: string[] = []
+  const normalizedPhone = phone?.trim()
+  const avec = avecClientId?.trim()
+  if (normalizedPhone) keys.push(`phone:${normalizedPhone}`)
+  if (avec) keys.push(`avec:${avec}`)
+  return keys
+}
+
+function withUpsertKeys<T>(keys: readonly string[], fn: () => Promise<T>): Promise<T> {
+  const lockKeys = keys.length > 0 ? [...keys] : ['anon']
+  const prevs = lockKeys
+    .map((key) => upsertChains.get(key))
+    .filter((prev): prev is Promise<unknown> => prev != null)
+  const gate = prevs.length > 0 ? Promise.all(prevs) : Promise.resolve([] as unknown[])
+  const next = gate.then(fn, fn)
+  const settled = next.then(
+    () => undefined,
+    () => undefined,
   )
+  for (const key of lockKeys) upsertChains.set(key, settled)
   return next
 }
 
@@ -120,6 +139,21 @@ async function findByAvec(sql: Sql, avecClientId: string): Promise<ContactRow | 
  * Reaponta FKs do doador para o sobrevivente e remove o doador.
  * Usado quando telefone e avec_client_id estão em linhas diferentes.
  */
+function isMissingRelation(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String(e)
+  return /does not exist|undefined_table|42P01/i.test(msg)
+}
+
+/** Reaponta FK opcional — ignora se a tabela ainda não existe nesse banco. */
+async function reassignContactFk(run: () => Promise<unknown>): Promise<void> {
+  try {
+    await run()
+  } catch (e) {
+    if (isMissingRelation(e)) return
+    throw e
+  }
+}
+
 async function absorbContact(sql: Sql, survivorId: string, donorId: string): Promise<void> {
   if (survivorId === donorId) return
 
@@ -128,17 +162,39 @@ async function absorbContact(sql: Sql, survivorId: string, donorId: string): Pro
     set contact_id = ${survivorId}::uuid
     where contact_id = ${donorId}::uuid
   `
+  await reassignContactFk(() => sql`
+    update client_service_visits
+    set contact_id = ${survivorId}::uuid
+    where contact_id = ${donorId}::uuid
+  `)
   await sql`
     update contact_events
     set contact_id = ${survivorId}::uuid
     where contact_id = ${donorId}::uuid
   `
-  await sql`delete from contact_brief_cache where contact_id = ${donorId}::uuid`
-  await sql`
+  await reassignContactFk(() =>
+    sql`delete from contact_brief_cache where contact_id = ${donorId}::uuid`,
+  )
+  await reassignContactFk(() => sql`
     update whatsapp_aftercare_messages
     set contact_id = ${survivorId}::uuid
     where contact_id = ${donorId}::uuid
-  `
+  `)
+  // PK (contact_id, day): descarta dias do doador que o sobrevivente já tem.
+  await reassignContactFk(() => sql`
+    delete from salon_comanda_spans d
+    where d.contact_id = ${donorId}::uuid
+      and exists (
+        select 1 from salon_comanda_spans s
+        where s.contact_id = ${survivorId}::uuid
+          and s.day = d.day
+      )
+  `)
+  await reassignContactFk(() => sql`
+    update salon_comanda_spans
+    set contact_id = ${survivorId}::uuid
+    where contact_id = ${donorId}::uuid
+  `)
 
   // Preserva funil/dados do doador antes do delete (ex.: convertido não some no merge).
   // avec_client_id fica pro claimAvecOnto/updateContactRow após liberar o unique do doador.
@@ -252,31 +308,45 @@ async function claimAvecOnto(
   phone: string | null,
 ): Promise<ContactRow> {
   const avec = input.avecClientId?.trim() || null
-  if (!avec) {
-    return updateContactRow(sql, survivor.id, input, phone)
+  let target = survivor
+
+  // Phone-first: se o telefone já mora em outra linha, ela é a sobrevivente.
+  if (phone) {
+    const phoneOwner = await findByPhone(sql, phone)
+    if (phoneOwner && phoneOwner.id !== target.id) {
+      await absorbContact(sql, phoneOwner.id, target.id)
+      target = phoneOwner
+    }
   }
 
-  const avecOwner = await findByAvec(sql, avec)
-  if (avecOwner && avecOwner.id !== survivor.id) {
-    await absorbContact(sql, survivor.id, avecOwner.id)
+  if (avec) {
+    const avecOwner = await findByAvec(sql, avec)
+    if (avecOwner && avecOwner.id !== target.id) {
+      await absorbContact(sql, target.id, avecOwner.id)
+    }
   }
 
   try {
-    return await updateContactRow(sql, survivor.id, { ...input, avecClientId: avec }, phone)
+    return await updateContactRow(
+      sql,
+      target.id,
+      avec ? { ...input, avecClientId: avec } : input,
+      phone,
+    )
   } catch (e) {
     if (!isUniqueViolation(e)) throw e
     // Corrida: telefone/avec tomados — re-lê e funde.
     if (phone) {
       const byPhone = await findByPhone(sql, phone)
       if (byPhone) {
-        if (byPhone.id !== survivor.id) {
-          await absorbContact(sql, byPhone.id, survivor.id)
+        if (byPhone.id !== target.id) {
+          await absorbContact(sql, byPhone.id, target.id)
           return updateContactRow(sql, byPhone.id, input, phone)
         }
         return updateContactRow(sql, byPhone.id, { ...input, avecClientId: null }, null)
       }
     }
-    return updateContactRow(sql, survivor.id, { ...input, avecClientId: null }, null)
+    return updateContactRow(sql, target.id, { ...input, avecClientId: null }, null)
   }
 }
 
@@ -287,6 +357,9 @@ async function insertPhoneFirst(
 ): Promise<ContactRow> {
   const avec = input.avecClientId?.trim() || null
   try {
+    // Sem ON CONFLICT (phone): o índice produtivo é parcial
+    // (`WHERE phone IS NOT NULL`) e o arbiter sem predicado falha /
+    // vira 23505 cru. Find-before-insert + recover no catch cobre a corrida.
     const rows = (await sql`
       insert into contacts (name, phone, email, channel, source, avec_client_id, status)
       values (
@@ -298,47 +371,10 @@ async function insertPhoneFirst(
         ${avec},
         ${input.status ?? 'novo'}
       )
-      on conflict (phone) do update set
-        last_contact_at = now(),
-        name = coalesce(excluded.name, contacts.name),
-        email = coalesce(excluded.email, contacts.email),
-        avec_client_id = case
-          when excluded.avec_client_id is null then contacts.avec_client_id
-          when contacts.avec_client_id is not null then contacts.avec_client_id
-          when exists (
-            select 1 from contacts c2
-            where c2.avec_client_id = excluded.avec_client_id
-              and c2.id <> contacts.id
-          ) then contacts.avec_client_id
-          else excluded.avec_client_id
-        end,
-        status = case
-          when excluded.status is null then contacts.status
-          when excluded.status = 'perdido' then 'perdido'
-          when contacts.status = 'novo' and excluded.status = 'importado' then 'importado'
-          when contacts.status = 'importado' and excluded.status = 'novo' then 'importado'
-          when contacts.status = 'perdido' and excluded.status in ('convertido', 'agendado', 'em_atendimento')
-            then excluded.status
-          when contacts.status = 'perdido' then contacts.status
-          when contacts.status = 'convertido' then 'convertido'
-          when contacts.status = 'agendado' and excluded.status = 'convertido' then 'convertido'
-          when contacts.status = 'agendado' then 'agendado'
-          when contacts.status = 'em_atendimento' and excluded.status in ('agendado', 'convertido')
-            then excluded.status
-          when contacts.status = 'em_atendimento' then 'em_atendimento'
-          when contacts.status in ('importado', 'novo') then excluded.status
-          else contacts.status
-        end
-      where contacts.phone is not null
       returning *
     `) as ContactRow[]
     const row = rows[0]
-    if (!row) {
-      const again = await findByPhone(sql, phone)
-      if (again) return claimAvecOnto(sql, again, input, phone)
-      throw new Error('upsertContact: ON CONFLICT (phone) sem RETURNING')
-    }
-    // Se avec ficou em outra linha, absorve agora.
+    if (!row) throw new Error('upsertContact: INSERT phone sem RETURNING')
     if (avec && row.avec_client_id !== avec) {
       return claimAvecOnto(sql, row, input, phone)
     }
@@ -351,6 +387,9 @@ async function insertPhoneFirst(
       const byAvec = await findByAvec(sql, avec)
       if (byAvec) return claimAvecOnto(sql, byAvec, input, phone)
     }
+    // Corrida estreita: o vencedor commitou e sumiu da leitura — tenta de novo.
+    const againPhone = await findByPhone(sql, phone)
+    if (againPhone) return claimAvecOnto(sql, againPhone, input, phone)
     throw e
   }
 }
@@ -446,8 +485,9 @@ async function upsertContactUnlocked(input: UpsertContactInput): Promise<Contact
 export async function upsertContact(input: UpsertContactInput): Promise<ContactRow> {
   const phone = resolveUpsertPhone(input.phone)
   const avec = input.avecClientId?.trim() || null
-  const key = phone ? `phone:${phone}` : avec ? `avec:${avec}` : `anon:${input.channel}:${input.source}`
-  return withUpsertKey(key, () => upsertContactUnlocked(input))
+  const keys = contactUpsertLockKeys(phone, avec)
+  if (keys.length === 0) keys.push(`anon:${input.channel}:${input.source}`)
+  return withUpsertKeys(keys, () => upsertContactUnlocked(input))
 }
 
 export async function getContactByAvecId(avecClientId: string): Promise<ContactRow | null> {

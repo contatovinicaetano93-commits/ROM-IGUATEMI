@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { mergeContactStatus, resolveUpsertPhone } from '@/lib/contacts'
+import {
+  mergeContactStatus,
+  isUniqueViolation,
+  resolveUpsertPhone,
+  contactUpsertLockKeys,
+} from '@/lib/contacts'
 
 describe('mergeContactStatus', () => {
   it('não rebaixa convertido para agendado (sync de agendamentos Avec)', () => {
@@ -56,5 +61,32 @@ describe('resolveUpsertPhone', () => {
 
   it('preserva DDI explícito (+1) sem forçar 55', () => {
     expect(resolveUpsertPhone('+17866224690')).toBe('+17866224690')
+  })
+})
+
+describe('isUniqueViolation', () => {
+  it('detecta código 23505 e mensagem contacts_phone_idx', () => {
+    expect(isUniqueViolation({ code: '23505' })).toBe(true)
+    expect(
+      isUniqueViolation(
+        new Error('duplicate key value violates unique constraint "contacts_phone_idx"'),
+      ),
+    ).toBe(true)
+    expect(isUniqueViolation(new Error('timeout'))).toBe(false)
+  })
+})
+
+describe('contactUpsertLockKeys', () => {
+  it('trava telefone e avec juntos (corrida cruzada do sync)', () => {
+    expect(contactUpsertLockKeys('+5511999999999', '1119172')).toEqual([
+      'phone:+5511999999999',
+      'avec:1119172',
+    ])
+  })
+
+  it('só telefone ou só avec quando o outro falta', () => {
+    expect(contactUpsertLockKeys('+5511999999999', null)).toEqual(['phone:+5511999999999'])
+    expect(contactUpsertLockKeys(null, '1119172')).toEqual(['avec:1119172'])
+    expect(contactUpsertLockKeys(null, null)).toEqual([])
   })
 })
