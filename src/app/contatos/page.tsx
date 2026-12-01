@@ -583,12 +583,11 @@ function ContatosPageContent() {
                 : `Nenhum agendado hoje ou nos próximos ${SCHEDULED_SOON_DAYS} dias.`
 
   return (
-    <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-4 px-4 py-5 sm:gap-5 sm:px-6 lg:px-8 lg:py-8">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="min-w-0">
-          <h1 className="text-2xl font-semibold tracking-tight lg:text-[1.75rem]">
-            {isProWallet ? 'Minha carteira' : 'Contatos'}
-          </h1>
+    <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-5 px-5 py-6 lg:gap-6 lg:px-8 lg:py-8">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+        <div>
+          <p className="text-[0.65rem] uppercase tracking-[0.25em] text-gold lg:hidden">Contatos</p>
+          <h1 className="mt-1 text-xl font-semibold lg:mt-0 lg:text-2xl">Contatos</h1>
           <p className="mt-0.5 text-xs text-muted">
             {isProWallet && proShell === 'pra_ligar'
               ? queue === 'no_cadence'
@@ -649,14 +648,12 @@ function ContatosPageContent() {
             </p>
           ) : null}
         </div>
-        {!isProWallet ? (
-          <div className="shrink-0 sm:w-56">
-            <PrimaryButton onClick={() => setFormOpen(true)}>
-              <Plus size={20} strokeWidth={2.4} />
-              Novo contato
-            </PrimaryButton>
-          </div>
-        ) : null}
+        <div className="shrink-0 lg:w-72">
+          <PrimaryButton onClick={() => setFormOpen(true)}>
+            <Plus size={20} strokeWidth={2.4} />
+            Novo contato
+          </PrimaryButton>
+        </div>
       </div>
 
       {!isProWallet ? (
@@ -1010,177 +1007,173 @@ function ContatosPageContent() {
       )}
 
       <div
-        className={`transition-opacity duration-200 ${
-          loading && visible.length > 0 ? 'opacity-55' : 'opacity-100'
+        className={`overflow-hidden rounded-2xl border border-border bg-card transition-opacity duration-200 ${
+          loading && visible.length > 0 ? 'opacity-60' : 'opacity-100'
         }`}
       >
         {loading && visible.length === 0 && (
-          <div className="flex items-center justify-center gap-2 px-2 py-14 text-sm text-muted">
+          <div className="flex items-center justify-center gap-2 px-4 py-12 text-sm text-muted">
             <Loader2 size={16} className="animate-spin text-gold" />
             Carregando…
           </div>
         )}
 
         {!error && visible.length === 0 && !loading && (
-          <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-border px-4 py-14 text-center">
+          <div className="flex flex-col items-center gap-3 px-4 py-12 text-center">
             <p className="text-sm text-muted">{emptyCopy}</p>
             <div className="flex flex-wrap items-center justify-center gap-2">
               {(mode === 'reactivate' || mode === 'novos') && (
                 <button
                   type="button"
-                  onClick={() => (isProWallet ? selectProShell('buscar') : selectMode('search'))}
+                  onClick={() => {
+                    setIgnoreUrlFilters(true)
+                    setLoading(true)
+                    setMode('search')
+                  }}
                   className="rounded-full border border-border px-3 py-1.5 text-xs font-semibold text-gold"
                 >
                   Buscar contato
                 </button>
               )}
-              {!isProWallet ? (
-                <button
-                  type="button"
-                  onClick={() => setFormOpen(true)}
-                  className="rounded-full border border-gold/40 bg-gold/10 px-3 py-1.5 text-xs font-semibold text-gold"
-                >
-                  Novo contato
-                </button>
-              ) : null}
+              <button
+                type="button"
+                onClick={() => setFormOpen(true)}
+                className="rounded-full border border-gold/40 bg-gold/10 px-3 py-1.5 text-xs font-semibold text-gold"
+              >
+                Novo contato
+              </button>
             </div>
           </div>
         )}
 
-        {visible.length > 0 && (
-          <ul className="flex flex-col gap-2">
-            {visible.map((c, i) => {
-              const q = contactQueue(c)
-              const wa = whatsappHrefFor(c)
-              const badgeQueue =
-                mode === 'ativados'
-                  ? 'ativados'
-                  : mode === 'novos'
-                    ? 'novos'
-                    : mode === 'sem_servicos'
-                      ? 'sem_servicos'
-                      : mode === 'reactivate'
-                        ? queue
-                        : q
-              const dayKey =
-                mode === 'reactivate' && queue === 'scheduled' && c.next_scheduled_at
-                  ? toSalonDateIso(c.next_scheduled_at)
-                  : null
-              const prevDayKey =
-                i > 0 &&
-                mode === 'reactivate' &&
-                queue === 'scheduled' &&
-                visible[i - 1]?.next_scheduled_at
-                  ? toSalonDateIso(visible[i - 1]!.next_scheduled_at!)
-                  : null
-              const dayHeader =
-                dayKey && dayKey !== prevDayKey && c.next_scheduled_at
-                  ? fmtScheduleParts(c.next_scheduled_at).day
-                  : null
-              const createdParts =
-                mode === 'novos' || mode === 'sem_servicos'
-                  ? fmtScheduleParts(c.created_at)
-                  : null
-              const serviceDoneParts = c.service_last_done_at
-                ? fmtScheduleParts(c.service_last_done_at)
+        {visible.length > 0 &&
+          visible.map((c, i) => {
+            const q = contactQueue(c)
+            const wa = whatsappHrefFor(c)
+            const dayKey =
+              mode === 'reactivate' && queue === 'scheduled' && c.next_scheduled_at
+                ? toSalonDateIso(c.next_scheduled_at)
                 : null
-              const rhythmLine =
-                mode === 'search' && hasServiceFilter && serviceDoneParts
-                  ? `${serviceFamilyLabel(serviceFamily || '')} · última ${serviceDoneParts.date}`
-                  : mode === 'ativados' && c.outreach_at
-                    ? `Ativado há ${daysSinceOutreach(c.outreach_at)}d · ${serviceLine(c, q)}`
-                    : mode === 'novos'
-                      ? `${channelLabel(c.channel)}${createdParts ? ` · ${createdParts.date}` : ''}`
-                      : mode === 'sem_servicos'
-                        ? `${channelLabel(c.channel)}${createdParts ? ` · entrou ${createdParts.date}` : ''}`
-                        : serviceLine(c, mode === 'reactivate' ? queue : q)
-              const outreachListMode: 'reactivate' | 'sem_servicos' | 'novos' =
-                mode === 'novos'
-                  ? 'novos'
-                  : mode === 'sem_servicos'
-                    ? 'sem_servicos'
-                    : 'reactivate'
-              const waLabel = isProWallet
-                ? 'WhatsApp'
-                : mode === 'novos' || mode === 'sem_servicos'
-                  ? 'Chamar'
-                  : mode === 'reactivate' && queue === 'no_cadence'
-                    ? 'Ativar'
-                    : 'Reativar'
-              return (
-                <li key={c.id}>
-                  {dayHeader ? (
-                    <p className="mb-1.5 px-1 text-[0.65rem] font-semibold uppercase tracking-[0.18em] text-muted">
+            const prevDayKey =
+              i > 0 &&
+              mode === 'reactivate' &&
+              queue === 'scheduled' &&
+              visible[i - 1]?.next_scheduled_at
+                ? toSalonDateIso(visible[i - 1]!.next_scheduled_at!)
+                : null
+            const dayHeader =
+              dayKey && dayKey !== prevDayKey && c.next_scheduled_at
+                ? fmtScheduleParts(c.next_scheduled_at).day
+                : null
+            const createdParts =
+              mode === 'novos' || mode === 'sem_servicos'
+                ? fmtScheduleParts(c.created_at)
+                : null
+            const serviceDoneParts = c.service_last_done_at
+              ? fmtScheduleParts(c.service_last_done_at)
+              : null
+            const secondaryLine =
+              mode === 'search' && hasServiceFilter && serviceDoneParts
+                ? `${serviceFamilyLabel(serviceFamily || '')} · ${serviceDoneParts.date}`
+                : mode === 'ativados' && c.outreach_at
+                ? `Ativado há ${daysSinceOutreach(c.outreach_at)}d · ${serviceLine(c, q)}`
+                : mode === 'novos'
+                ? `${channelLabel(c.channel)}${createdParts ? ` · ${createdParts.date} ${createdParts.time}` : ''}`
+                : mode === 'sem_servicos'
+                  ? `${channelLabel(c.channel)}${createdParts ? ` · entrou ${createdParts.date}` : ''}`
+                  : serviceLine(c, mode === 'reactivate' ? queue : q)
+            const outreachListMode: 'reactivate' | 'sem_servicos' | 'novos' =
+              mode === 'novos'
+                ? 'novos'
+                : mode === 'sem_servicos'
+                  ? 'sem_servicos'
+                  : 'reactivate'
+            return (
+              <div key={c.id}>
+                {dayHeader && (
+                  <div className="border-b border-border bg-surface/60 px-3 py-2 sm:px-4">
+                    <p className="text-[0.65rem] font-semibold uppercase tracking-[0.18em] text-muted">
                       {dayHeader}
                     </p>
-                  ) : null}
-                  <div className="flex items-center gap-3 rounded-2xl border border-border/80 bg-card px-3 py-3 sm:gap-4 sm:px-4 sm:py-3.5">
-                    <Link
-                      href={`/contatos/${c.id}?returnTo=${encodeURIComponent('/contatos')}`}
-                      className="flex min-w-0 flex-1 items-center gap-3 active:opacity-90"
-                    >
-                      <Avatar name={c.name || c.phone || '?'} />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="truncate text-[0.95rem] font-semibold leading-tight">
-                            {c.name || c.phone || 'Sem nome'}
-                          </p>
-                          {!isProWallet ? urgencyBadge(badgeQueue) : null}
-                        </div>
-                        <p className="mt-1 truncate text-sm leading-snug text-foreground/85">
-                          {rhythmLine}
-                        </p>
-                        {c.phone ? (
-                          <p className="mt-0.5 truncate text-[0.7rem] text-muted">
-                            <span className="inline-flex items-center gap-1">
-                              <Phone size={10} />
-                              {c.phone}
-                            </span>
-                            {isProWallet && badgeQueue ? (
-                              <span className="ml-2 inline-flex align-middle">
-                                {urgencyBadge(badgeQueue)}
-                              </span>
-                            ) : null}
-                          </p>
-                        ) : isProWallet && badgeQueue ? (
-                          <div className="mt-0.5">{urgencyBadge(badgeQueue)}</div>
-                        ) : (
-                          <p className="mt-0.5 text-[0.7rem] text-muted">Sem telefone</p>
+                  </div>
+                )}
+                <div className="flex items-stretch gap-2 border-b border-border px-3 py-3 last:border-0 sm:px-4">
+                  <Link
+                    href={`/contatos/${c.id}?returnTo=${encodeURIComponent('/contatos')}`}
+                    className="flex min-w-0 flex-1 items-center gap-3 active:opacity-90"
+                  >
+                    <Avatar name={c.name || c.phone || '?'} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="truncate text-sm font-medium">{c.name || c.phone || 'Sem nome'}</p>
+                        {urgencyBadge(
+                          mode === 'ativados'
+                            ? 'ativados'
+                            : mode === 'novos'
+                            ? 'novos'
+                            : mode === 'sem_servicos'
+                              ? 'sem_servicos'
+                              : mode === 'reactivate'
+                                ? queue
+                                : q,
                         )}
                       </div>
-                    </Link>
-                    {wa ? (
-                      <a
-                        href={wa}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => logOutreach(c.id, outreachListMode)}
-                        aria-label={`${waLabel} ${c.name || 'contato'}`}
-                        className="flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-success/45 bg-success/15 px-3.5 text-xs font-semibold text-success active:scale-[0.98] sm:min-w-[6.75rem]"
-                      >
-                        <MessageSquare size={15} />
-                        <span className="hidden sm:inline">{waLabel}</span>
-                      </a>
-                    ) : (
-                      <span className="flex h-11 shrink-0 items-center px-2 text-[0.65rem] text-muted">
-                        Sem WA
+                      <p className="mt-0.5 truncate text-xs text-muted">
+                        {c.phone ? (
+                          <span className="inline-flex items-center gap-1">
+                            <Phone size={11} />
+                            {c.phone}
+                          </span>
+                        ) : (
+                          'Sem telefone'
+                        )}
+                        <span aria-hidden> · </span>
+                        <span className="text-foreground/80">{secondaryLine}</span>
+                      </p>
+                    </div>
+                  </Link>
+                  {wa ? (
+                    <a
+                      href={wa}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => logOutreach(c.id, outreachListMode)}
+                      aria-label={
+                        mode === 'novos' || mode === 'sem_servicos'
+                          ? `Chamar ${c.name || 'contato'} no WhatsApp`
+                          : mode === 'reactivate' && queue === 'no_cadence'
+                            ? `Ativar ${c.name || 'contato'} no WhatsApp`
+                            : `Reativar ${c.name || 'contato'} no WhatsApp`
+                      }
+                      className="flex shrink-0 items-center justify-center gap-1.5 self-center rounded-xl border border-success/40 bg-success/10 px-3.5 py-3 text-xs font-semibold text-success active:scale-[0.98] sm:min-w-[7.5rem]"
+                    >
+                      <MessageSquare size={14} />
+                      <span className="hidden sm:inline">
+                        {isProWallet
+                          ? 'WhatsApp'
+                          : mode === 'novos' || mode === 'sem_servicos'
+                            ? 'Chamar'
+                            : mode === 'reactivate' && queue === 'no_cadence'
+                              ? 'Ativar'
+                              : 'Reativar'}
                       </span>
-                    )}
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
-        )}
+                    </a>
+                  ) : (
+                    <span className="flex shrink-0 items-center self-center px-2 text-[0.65rem] text-muted">
+                      Sem WA
+                    </span>
+                  )}
+                </div>
+              </div>
+            )
+          })}
       </div>
 
       {formOpen && (
         <NewContactSheet
           onClose={() => setFormOpen(false)}
           onCreated={(createdName) => {
-            setIgnoreUrlFilters(true)
-            setLoading(true)
-            setMode('search')
+            selectProShell('buscar')
             setQuery(createdName)
             setDebouncedQuery(createdName.trim())
           }}
