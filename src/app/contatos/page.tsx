@@ -21,7 +21,14 @@ import posthog from 'posthog-js'
 import { Avatar, PrimaryButton } from '../_components/ui'
 import { useClientSession } from '../_components/SessionProvider'
 import { apiFetch } from '@/lib/api-client'
-import { fmtSchedule, fmtScheduleParts, toSalonDateIso, whatsAppUrl } from '@/lib/salon/format'
+import {
+  fmtSchedule,
+  fmtScheduleParts,
+  todayIso,
+  toSalonDateIso,
+  whatsAppUrl,
+} from '@/lib/salon/format'
+import { serviceFamilyLabel } from '@/lib/salon/service-family'
 import {
   CATEGORY_LABEL,
   DUE_SOON_DAYS,
@@ -46,10 +53,30 @@ interface Contact {
   top_action: string | null
   next_scheduled_at?: string | null
   outreach_at?: string | null
+  /** Presente quando a busca filtra por família de serviço. */
+  service_last_done_at?: string | null
+}
+
+type ServiceFamilyOption = { key: string; label: string; count: number }
+type ServiceDatePreset = 'any' | '30' | '60' | '90' | 'custom'
+
+function addIsoDaysLocal(isoDay: string, days: number): string {
+  const [y, m, d] = isoDay.split('-').map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d + days))
+  return dt.toISOString().slice(0, 10)
+}
+
+function rangeForServicePreset(preset: ServiceDatePreset): { from: string | null; to: string | null } {
+  if (preset === 'any' || preset === 'custom') return { from: null, to: null }
+  const to = todayIso()
+  const days = Number(preset)
+  return { from: addIsoDaysLocal(to, -days), to }
 }
 
 type ListMode = 'reactivate' | 'ativados' | 'novos' | 'sem_servicos' | 'search'
 type ReactivateQueue = 'overdue' | 'due_soon' | 'scheduled' | 'no_cadence'
+/** Shell da carteira do pro — esconde abas lead (Novos/Ativados/Sem serviço). */
+type ProShell = 'pra_ligar' | 'por_servico' | 'buscar'
 
 type ContactsSyncMeta = {
   agenda_stale?: boolean
@@ -83,7 +110,7 @@ function serviceLine(c: Contact, queue: ReactivateQueue | null): string {
   if (queue === 'no_cadence') {
     const days = c.max_overdue_days
     if (action) return action
-    return days > 0 ? `Definir cadência · há ${days}d` : 'Definir cadência'
+    return days > 0 ? `Sem ritmo · há ${days}d` : 'Sem ritmo'
   }
   return action || 'Sem sinal de retorno'
 }
@@ -113,7 +140,7 @@ function urgencyBadge(queue: ReactivateQueue | null | 'novos' | 'sem_servicos' |
   if (queue === 'no_cadence') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-gold/15 px-2 py-0.5 text-[0.65rem] font-semibold text-gold">
-        <Target size={10} /> Sem cadência
+        <Target size={10} /> Sem ritmo
       </span>
     )
   }
@@ -279,6 +306,16 @@ function ContatosPageContent() {
   const [formOpen, setFormOpen] = useState(false)
   const [query, setQuery] = useState(() => initialQueryFromSearch(searchParams))
   const [debouncedQuery, setDebouncedQuery] = useState(() => initialQueryFromSearch(searchParams))
+  const [serviceFamily, setServiceFamily] = useState<string | null>(null)
+  const [serviceOptions, setServiceOptions] = useState<ServiceFamilyOption[]>([])
+  const [serviceDatePreset, setServiceDatePreset] = useState<ServiceDatePreset>('any')
+  const [customFrom, setCustomFrom] = useState('')
+  const [customTo, setCustomTo] = useState('')
+  const [proShell, setProShell] = useState<ProShell>(() => {
+    const m = initialModeFromSearch(searchParams)
+    if (m === 'search') return 'buscar'
+    return 'pra_ligar'
+  })
 
   const dayParam = searchParams.get('day')
   const novosDay =
@@ -291,11 +328,43 @@ function ContatosPageContent() {
   const urlStatus =
     !ignoreUrlFilters && URL_STATUSES.has(statusParam) ? statusParam : null
 
+  const isProWallet = Boolean(session?.professionalName?.trim())
+  const serviceDateRange =
+    serviceDatePreset === 'custom'
+      ? {
+          from: /^\d{4}-\d{2}-\d{2}$/.test(customFrom) ? customFrom : null,
+          to: /^\d{4}-\d{2}-\d{2}$/.test(customTo) ? customTo : null,
+        }
+      : rangeForServicePreset(serviceDatePreset)
+  const hasServiceFilter = Boolean(serviceFamily)
+
   function selectMode(next: ListMode) {
     setIgnoreUrlFilters(true)
     // Não zera a lista aqui — o efeito troca os dados; evita flash em branco nas abas.
     setLoading(true)
     setMode(next)
+    if (next === 'reactivate') setProShell('pra_ligar')
+    else if (next === 'search') setProShell((s) => (s === 'por_servico' ? s : 'buscar'))
+  }
+
+  function selectProShell(next: ProShell) {
+    setIgnoreUrlFilters(true)
+    setLoading(true)
+    setProShell(next)
+    if (next === 'pra_ligar') {
+      setMode('reactivate')
+      setServiceFamily(null)
+      setServiceDatePreset('any')
+      setQuery('')
+      return
+    }
+    setMode('search')
+    if (next === 'por_servico') {
+      setQuery('')
+      return
+    }
+    setServiceFamily(null)
+    setServiceDatePreset('any')
   }
 
   useEffect(() => {
@@ -304,11 +373,32 @@ function ContatosPageContent() {
   }, [query])
 
   useEffect(() => {
+    if (!isProWallet) {
+      setServiceOptions([])
+      return
+    }
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await apiFetch('/api/contacts?service_options=1', { cache: 'no-store' })
+        const json = await res.json()
+        if (cancelled) return
+        setServiceOptions(Array.isArray(json.data) ? (json.data as ServiceFamilyOption[]) : [])
+      } catch {
+        if (!cancelled) setServiceOptions([])
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [isProWallet])
+
+  useEffect(() => {
     let cancelled = false
     void (async () => {
       try {
         const hasUrlFilter = Boolean(urlChannel || urlStatus)
-        if (mode === 'search' && !debouncedQuery && !hasUrlFilter) {
+        if (mode === 'search' && !debouncedQuery && !hasUrlFilter && !hasServiceFilter) {
           // Ainda puxa contagem de novos para o card.
           const countsRes = await apiFetch('/api/contacts?counts=1', { cache: 'no-store' })
           const countsJson = await countsRes.json()
@@ -336,7 +426,7 @@ function ContatosPageContent() {
           sort:
             mode === 'novos' || mode === 'sem_servicos'
               ? 'name'
-              : mode === 'search' && hasUrlFilter
+              : mode === 'search' && (hasUrlFilter || hasServiceFilter)
                 ? 'name'
                 : 'urgency',
           limit: mode === 'search' ? '100' : '250',
@@ -357,6 +447,12 @@ function ContatosPageContent() {
           if (urlChannel) params.set('channel', urlChannel)
           if (urlStatus) params.set('status', urlStatus)
           if (hasUrlFilter) params.set('limit', '250')
+          if (serviceFamily) {
+            params.set('service', serviceFamily)
+            if (serviceDateRange.from) params.set('last_done_from', serviceDateRange.from)
+            if (serviceDateRange.to) params.set('last_done_to', serviceDateRange.to)
+            params.set('limit', '250')
+          }
         }
         // Badges: counts=1 em paralelo + queues no meta da lista.
         // Fila ativa: meta.total da lista filtrada é a fonte de verdade do badge.
@@ -419,20 +515,34 @@ function ContatosPageContent() {
     return () => {
       cancelled = true
     }
-  }, [mode, debouncedQuery, queue, novosDay, urlChannel, urlStatus])
+  }, [
+    mode,
+    debouncedQuery,
+    queue,
+    novosDay,
+    urlChannel,
+    urlStatus,
+    serviceFamily,
+    serviceDatePreset,
+    customFrom,
+    customTo,
+    hasServiceFilter,
+    serviceDateRange.from,
+    serviceDateRange.to,
+  ])
 
   const visible = contacts
   const hasUrlFilter = Boolean(urlChannel || urlStatus)
 
   const countLabel =
     mode === 'search'
-      ? debouncedQuery || hasUrlFilter
+      ? debouncedQuery || hasUrlFilter || hasServiceFilter
         ? `${visible.length} contato${visible.length === 1 ? '' : 's'}${
             totalInBase != null && totalInBase > visible.length ? ` de ${totalInBase}` : ''
           }`
         : 'busque na base'
       : mode === 'novos'
-        ? `${visible.length} novo${visible.length === 1 ? '' : 's'} · ${NOVOS_WINDOW_DAYS} dias${
+        ? `${visible.length} novo${visible.length === 1 ? '' : 's'} cliente${visible.length === 1 ? '' : 's'} · ${NOVOS_WINDOW_DAYS} dias${
             totalInBase != null && totalInBase > visible.length ? ` de ${totalInBase}` : ''
           }`
         : mode === 'sem_servicos'
@@ -449,9 +559,15 @@ function ContatosPageContent() {
 
   const emptyCopy =
     mode === 'search'
-      ? debouncedQuery || hasUrlFilter
-        ? 'Nenhum contato encontrado.'
-        : 'Digite um nome ou telefone para buscar na base.'
+      ? debouncedQuery || hasUrlFilter || hasServiceFilter
+        ? hasServiceFilter
+          ? `Ninguém da sua carteira fez ${serviceFamilyLabel(serviceFamily || '')} nesse período.`
+          : 'Nenhum contato encontrado.'
+        : isProWallet && proShell === 'por_servico'
+          ? 'Escolha um serviço acima para listar quem veio pela última vez.'
+          : isProWallet
+            ? 'Digite um nome ou telefone da sua carteira.'
+            : 'Digite um nome ou telefone para buscar na base.'
       : mode === 'novos'
         ? `Nenhum cadastro de novos clientes nos últimos ${NOVOS_WINDOW_DAYS} dias.`
         : mode === 'sem_servicos'
@@ -473,21 +589,45 @@ function ContatosPageContent() {
           <p className="text-[0.65rem] uppercase tracking-[0.25em] text-gold lg:hidden">Contatos</p>
           <h1 className="mt-1 text-xl font-semibold lg:mt-0 lg:text-2xl">Contatos</h1>
           <p className="mt-0.5 text-xs text-muted">
-            {mode === 'reactivate'
+            {isProWallet && proShell === 'pra_ligar'
               ? queue === 'no_cadence'
-                ? 'Visita na Avec sem cadência — defina o ritmo e ative o retorno'
-                : 'Reative quem está atrasado, vencendo ou agendado'
-              : mode === 'ativados'
-                ? 'Chamados pelo painel — aguardando agenda ou visita na Avec (30 dias)'
-                : mode === 'novos'
-                ? `Lead dos últimos ${NOVOS_WINDOW_DAYS} dias sem cliente cadastrado na Avec ainda (Novos clientes)`
-                : mode === 'sem_servicos'
-                  ? 'Passou dos 30 dias e segue sem retorno previsto — triar ou marcar perdido'
-                  : hasUrlFilter
-                    ? `Filtro${urlChannel ? ` ${channelLabel(urlChannel)}` : ''}${
-                        urlStatus ? ` · status ${urlStatus}` : ''
-                      }`
-                    : 'Busque por nome ou telefone em toda a base'}
+                ? 'Visita sem ritmo — defina cadência e chame no WhatsApp'
+                : 'Pra ligar: atrasados, vencendo (14d) e agendados da sua carteira'
+              : isProWallet && proShell === 'por_servico'
+                ? hasServiceFilter
+                  ? `${serviceFamilyLabel(serviceFamily || '')}${
+                      serviceDatePreset === 'any'
+                        ? ''
+                        : serviceDatePreset === 'custom'
+                          ? ' · período personalizado'
+                          : ` · últimos ${serviceDatePreset} dias`
+                    }`
+                  : 'Escolha o serviço e quando a cliente veio pela última vez'
+                : isProWallet && proShell === 'buscar'
+                  ? 'Busque por nome ou telefone na sua carteira'
+                  : mode === 'reactivate'
+                    ? queue === 'no_cadence'
+                      ? 'Visita na Avec sem cadência — defina o ritmo e ative o retorno'
+                      : 'Reative quem está atrasado, vencendo ou agendado'
+                    : mode === 'ativados'
+                      ? 'Chamados pelo painel — aguardando agenda ou visita na Avec (30 dias)'
+                      : mode === 'novos'
+                        ? `Lead dos últimos ${NOVOS_WINDOW_DAYS} dias sem cliente cadastrado na Avec ainda (Novos clientes)`
+                        : mode === 'sem_servicos'
+                          ? 'Passou dos 30 dias e segue sem retorno previsto — triar ou marcar perdido'
+                          : hasServiceFilter
+                            ? `Serviço ${serviceFamilyLabel(serviceFamily || '')}${
+                                serviceDatePreset === 'any'
+                                  ? ''
+                                  : serviceDatePreset === 'custom'
+                                    ? ' · período personalizado'
+                                    : ` · últimos ${serviceDatePreset} dias`
+                              }`
+                            : hasUrlFilter
+                              ? `Filtro${urlChannel ? ` ${channelLabel(urlChannel)}` : ''}${
+                                  urlStatus ? ` · status ${urlStatus}` : ''
+                                }`
+                              : 'Busque por nome ou telefone em toda a base'}
             {' · '}
             {countLabel}
           </p>
@@ -516,68 +656,109 @@ function ContatosPageContent() {
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={() => selectMode('novos')}
-        aria-pressed={mode === 'novos'}
-        className={`flex w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-left transition-colors ${
-          mode === 'novos'
-            ? 'border-gold/50 bg-gold/10'
-            : 'border-border bg-card hover:border-gold/30'
-        }`}
-      >
-        <div className="min-w-0">
-          <p className="flex items-center gap-2 text-sm font-semibold text-foreground">
-            <UserPlus size={16} className="text-gold" />
-            Novos clientes
-          </p>
-          <p className="mt-0.5 text-[0.7rem] leading-snug text-muted">
-            Últimos {NOVOS_WINDOW_DAYS} dias — ainda sem vínculo no banco Avec
-          </p>
-        </div>
-        <span className="shrink-0 rounded-full bg-gold/15 px-3 py-1 text-sm font-semibold tabular-nums text-gold">
-          {queueCounts.novos}
-        </span>
-      </button>
+      {!isProWallet ? (
+        <button
+          type="button"
+          onClick={() => selectMode('novos')}
+          aria-pressed={mode === 'novos'}
+          className={`flex w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-left transition-colors ${
+            mode === 'novos'
+              ? 'border-gold/50 bg-gold/10'
+              : 'border-border bg-card hover:border-gold/30'
+          }`}
+        >
+          <div className="min-w-0">
+            <p className="flex items-center gap-2 text-sm font-semibold text-foreground">
+              <UserPlus size={16} className="text-gold" />
+              Novos clientes
+            </p>
+            <p className="mt-0.5 text-[0.7rem] leading-snug text-muted">
+              Últimos {NOVOS_WINDOW_DAYS} dias — ainda sem vínculo no banco Avec
+            </p>
+          </div>
+          <span className="shrink-0 rounded-full bg-gold/15 px-3 py-1 text-sm font-semibold tabular-nums text-gold">
+            {queueCounts.novos}
+          </span>
+        </button>
+      ) : null}
 
-      <div
-        role="tablist"
-        aria-label="Modo da lista"
-        className="grid grid-cols-2 gap-1 rounded-2xl border border-border bg-card p-1 sm:grid-cols-5"
-      >
-        {(
-          [
-            { id: 'reactivate' as const, label: 'Reativar' },
-            { id: 'ativados' as const, label: 'Ativados', count: queueCounts.ativados },
-            { id: 'novos' as const, label: 'Novos clientes' },
-            { id: 'sem_servicos' as const, label: 'Sem serviço' },
-            { id: 'search' as const, label: 'Buscar' },
-          ] as const
-        ).map((tab) => {
-          const active = mode === tab.id
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => selectMode(tab.id)}
-              className={`rounded-xl py-2.5 text-xs font-semibold transition-colors sm:text-sm ${
-                active ? 'bg-gold/15 text-gold' : 'text-muted active:text-foreground'
-              }`}
-            >
-              {tab.label}
-              {'count' in tab && typeof tab.count === 'number' ? (
-                <span className="ml-1 tabular-nums opacity-80">{tab.count}</span>
-              ) : tab.id === 'novos' ? (
-                <span className="ml-1 tabular-nums opacity-80">{queueCounts.novos}</span>
-              ) : tab.id === 'sem_servicos' ? (
-                <span className="ml-1 tabular-nums opacity-80">{queueCounts.sem_servicos}</span>
-              ) : null}
-            </button>
-          )
-        })}
-      </div>
+      {isProWallet ? (
+        <div
+          role="tablist"
+          aria-label="Carteira do profissional"
+          className="grid grid-cols-3 gap-1 rounded-2xl border border-border bg-card p-1"
+        >
+          {(
+            [
+              {
+                id: 'pra_ligar' as const,
+                label: 'Pra ligar',
+                count: queueCounts.overdue + queueCounts.due_soon,
+              },
+              { id: 'por_servico' as const, label: 'Por serviço' },
+              { id: 'buscar' as const, label: 'Buscar' },
+            ] as const
+          ).map((tab) => {
+            const active = proShell === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => selectProShell(tab.id)}
+                className={`rounded-xl py-2.5 text-xs font-semibold transition-colors sm:text-sm ${
+                  active ? 'bg-gold/15 text-gold' : 'text-muted active:text-foreground'
+                }`}
+              >
+                {tab.label}
+                {'count' in tab && typeof tab.count === 'number' ? (
+                  <span className="ml-1 tabular-nums opacity-80">{tab.count}</span>
+                ) : null}
+              </button>
+            )
+          })}
+        </div>
+      ) : (
+        <div
+          role="tablist"
+          aria-label="Modo da lista"
+          className="grid grid-cols-2 gap-1 rounded-2xl border border-border bg-card p-1 sm:grid-cols-5"
+        >
+          {(
+            [
+              { id: 'reactivate' as const, label: 'Reativar' },
+              { id: 'ativados' as const, label: 'Ativados', count: queueCounts.ativados },
+              { id: 'novos' as const, label: 'Novos clientes' },
+              { id: 'sem_servicos' as const, label: 'Sem serviço' },
+              { id: 'search' as const, label: 'Buscar' },
+            ] as const
+          ).map((tab) => {
+            const active = mode === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => selectMode(tab.id)}
+                className={`rounded-xl py-2.5 text-xs font-semibold transition-colors sm:text-sm ${
+                  active ? 'bg-gold/15 text-gold' : 'text-muted active:text-foreground'
+                }`}
+              >
+                {tab.label}
+                {'count' in tab && typeof tab.count === 'number' ? (
+                  <span className="ml-1 tabular-nums opacity-80">{tab.count}</span>
+                ) : tab.id === 'novos' ? (
+                  <span className="ml-1 tabular-nums opacity-80">{queueCounts.novos}</span>
+                ) : tab.id === 'sem_servicos' ? (
+                  <span className="ml-1 tabular-nums opacity-80">{queueCounts.sem_servicos}</span>
+                ) : null}
+              </button>
+            )
+          })}
+        </div>
+      )}
 
       {mode === 'ativados' && (
         <p className="px-0.5 text-[0.7rem] leading-snug text-muted/80">
@@ -595,7 +776,11 @@ function ContatosPageContent() {
                 { id: 'overdue' as const, label: 'Atrasados', count: queueCounts.overdue },
                 { id: 'due_soon' as const, label: 'Vencendo', count: queueCounts.due_soon },
                 { id: 'scheduled' as const, label: 'Agendados', count: queueCounts.scheduled },
-                { id: 'no_cadence' as const, label: 'Sem cadência', count: queueCounts.no_cadence },
+                {
+                  id: 'no_cadence' as const,
+                  label: isProWallet ? 'Sem ritmo' : 'Sem cadência',
+                  count: queueCounts.no_cadence,
+                },
               ] as const
             ).map((q) => {
               const active = queue === q.id
@@ -626,7 +811,9 @@ function ContatosPageContent() {
               : queue === 'due_soon'
                 ? `Vencendo: retorno previsto nos próximos ${DUE_SOON_DAYS} dias (ainda não atrasou).`
                 : queue === 'no_cadence'
-                  ? 'Sem cadência: tem visita (inclui Atendimento/backfill Avec), mas nenhum serviço ativo gera data de retorno. Abra a ficha, defina a cadência do serviço real e use Ativar no WhatsApp — aí a pessoa entra no funil Atrasados/Vencendo.'
+                  ? isProWallet
+                    ? 'Sem ritmo: visita registrada, mas sem ciclo de retorno. Abra a ficha, defina a cadência do serviço real e chame no WhatsApp.'
+                    : 'Sem cadência: tem visita (inclui Atendimento/backfill Avec), mas nenhum serviço ativo gera data de retorno. Abra a ficha, defina a cadência do serviço real e use Ativar no WhatsApp — aí a pessoa entra no funil Atrasados/Vencendo.'
                   : `Agendados: agenda Avec + comanda aberta do dia (mesmo sem horário de booking), hoje até +${SCHEDULED_SOON_DAYS}d — janela vem do sync full/agenda (fast cobre só ontem→amanhã). Conta pessoa.`}
           </p>
         </div>
@@ -650,29 +837,158 @@ function ContatosPageContent() {
       )}
 
       {mode === 'search' && (
-        <div className="relative">
-          <Search size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-muted" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            type="search"
-            inputMode="search"
-            enterKeyHint="search"
-            autoFocus
-            aria-label="Buscar por nome ou telefone"
-            placeholder="Nome ou telefone"
-            className="w-full rounded-2xl border border-border bg-card py-3.5 pl-12 pr-12 text-base outline-none focus:border-gold"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              aria-label="Limpar busca"
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted active:text-foreground"
-            >
-              <X size={18} />
-            </button>
+        <div className="flex flex-col gap-3">
+          {(!isProWallet || proShell === 'buscar') && (
+            <div className="relative">
+              <Search size={18} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-muted" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                type="search"
+                inputMode="search"
+                enterKeyHint="search"
+                autoFocus
+                aria-label="Buscar por nome ou telefone"
+                placeholder="Nome ou telefone"
+                className="w-full rounded-2xl border border-border bg-card py-3.5 pl-12 pr-12 text-base outline-none focus:border-gold"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  aria-label="Limpar busca"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted active:text-foreground"
+                >
+                  <X size={18} />
+                </button>
+              )}
+            </div>
           )}
+
+          {isProWallet && serviceOptions.length > 0 && proShell === 'por_servico' ? (
+            <div className="flex flex-col gap-2">
+              <p className="px-0.5 text-[0.7rem] font-semibold uppercase tracking-[0.16em] text-muted">
+                Serviço · última vez
+              </p>
+              <div className="no-scrollbar flex gap-2 overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoading(true)
+                    setServiceFamily(null)
+                    setServiceDatePreset('any')
+                  }}
+                  aria-pressed={!serviceFamily}
+                  className={`shrink-0 rounded-full border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                    !serviceFamily
+                      ? 'border-gold bg-gold/15 text-gold'
+                      : 'border-border bg-card text-muted active:text-foreground'
+                  }`}
+                >
+                  Todos
+                </button>
+                {serviceOptions.map((opt) => {
+                  const active = serviceFamily === opt.key
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => {
+                        setLoading(true)
+                        setServiceFamily(opt.key)
+                      }}
+                      aria-pressed={active}
+                      className={`shrink-0 rounded-full border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                        active
+                          ? 'border-gold bg-gold/15 text-gold'
+                          : 'border-border bg-card text-muted active:text-foreground'
+                      }`}
+                    >
+                      {opt.label}
+                      <span className="ml-1.5 tabular-nums opacity-80">{opt.count}</span>
+                    </button>
+                  )
+                })}
+              </div>
+
+              {serviceFamily ? (
+                <div className="flex flex-col gap-2">
+                  <div className="no-scrollbar flex gap-2 overflow-x-auto">
+                    {(
+                      [
+                        { id: 'any' as const, label: 'Qualquer data' },
+                        { id: '30' as const, label: '30 dias' },
+                        { id: '60' as const, label: '60 dias' },
+                        { id: '90' as const, label: '90 dias' },
+                        { id: 'custom' as const, label: 'Personalizado' },
+                      ] as const
+                    ).map((p) => {
+                      const active = serviceDatePreset === p.id
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            setLoading(true)
+                            setServiceDatePreset(p.id)
+                          }}
+                          aria-pressed={active}
+                          className={`shrink-0 rounded-full border px-3 py-1.5 text-[0.7rem] font-semibold transition-colors ${
+                            active
+                              ? 'border-gold bg-gold/15 text-gold'
+                              : 'border-border bg-card text-muted active:text-foreground'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  {serviceDatePreset === 'custom' ? (
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="flex flex-col gap-1 text-[0.65rem] text-muted">
+                        De
+                        <input
+                          type="date"
+                          value={customFrom}
+                          onChange={(e) => {
+                            setLoading(true)
+                            setCustomFrom(e.target.value)
+                          }}
+                          className="rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground outline-none focus:border-gold"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 text-[0.65rem] text-muted">
+                        Até
+                        <input
+                          type="date"
+                          value={customTo}
+                          onChange={(e) => {
+                            setLoading(true)
+                            setCustomTo(e.target.value)
+                          }}
+                          className="rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground outline-none focus:border-gold"
+                        />
+                      </label>
+                    </div>
+                  ) : null}
+                  <p className="px-0.5 text-[0.7rem] leading-snug text-muted/80">
+                    Lista quem fez {serviceFamilyLabel(serviceFamily)} com você
+                    {serviceDatePreset === 'any'
+                      ? ' — ordenado pela última vez.'
+                      : serviceDatePreset === 'custom'
+                        ? ' no período escolhido.'
+                        : ` nos últimos ${serviceDatePreset} dias.`}
+                  </p>
+                </div>
+              ) : (
+                <p className="px-0.5 text-[0.7rem] leading-snug text-muted/80">
+                  Escolha um serviço para ver quem fez pela última vez — dá para limitar por
+                  período (30/60/90 dias).
+                </p>
+              )}
+            </div>
+          ) : null}
         </div>
       )}
 
@@ -753,8 +1069,13 @@ function ContatosPageContent() {
               mode === 'novos' || mode === 'sem_servicos'
                 ? fmtScheduleParts(c.created_at)
                 : null
+            const serviceDoneParts = c.service_last_done_at
+              ? fmtScheduleParts(c.service_last_done_at)
+              : null
             const secondaryLine =
-              mode === 'ativados' && c.outreach_at
+              mode === 'search' && hasServiceFilter && serviceDoneParts
+                ? `${serviceFamilyLabel(serviceFamily || '')} · ${serviceDoneParts.date}`
+                : mode === 'ativados' && c.outreach_at
                 ? `Ativado há ${daysSinceOutreach(c.outreach_at)}d · ${serviceLine(c, q)}`
                 : mode === 'novos'
                 ? `${channelLabel(c.channel)}${createdParts ? ` · ${createdParts.date} ${createdParts.time}` : ''}`
@@ -824,15 +1145,17 @@ function ContatosPageContent() {
                             ? `Ativar ${c.name || 'contato'} no WhatsApp`
                             : `Reativar ${c.name || 'contato'} no WhatsApp`
                       }
-                      className="flex shrink-0 items-center justify-center gap-1.5 self-center rounded-xl border border-success/40 bg-success/10 px-3 py-2.5 text-xs font-semibold text-success active:scale-[0.98]"
+                      className="flex shrink-0 items-center justify-center gap-1.5 self-center rounded-xl border border-success/40 bg-success/10 px-3.5 py-3 text-xs font-semibold text-success active:scale-[0.98] sm:min-w-[7.5rem]"
                     >
                       <MessageSquare size={14} />
                       <span className="hidden sm:inline">
-                        {mode === 'novos' || mode === 'sem_servicos'
-                          ? 'Chamar'
-                          : mode === 'reactivate' && queue === 'no_cadence'
-                            ? 'Ativar'
-                            : 'Reativar'}
+                        {isProWallet
+                          ? 'WhatsApp'
+                          : mode === 'novos' || mode === 'sem_servicos'
+                            ? 'Chamar'
+                            : mode === 'reactivate' && queue === 'no_cadence'
+                              ? 'Ativar'
+                              : 'Reativar'}
                       </span>
                     </a>
                   ) : (
@@ -850,9 +1173,7 @@ function ContatosPageContent() {
         <NewContactSheet
           onClose={() => setFormOpen(false)}
           onCreated={(createdName) => {
-            setIgnoreUrlFilters(true)
-            setLoading(true)
-            setMode('search')
+            selectProShell('buscar')
             setQuery(createdName)
             setDebouncedQuery(createdName.trim())
           }}
