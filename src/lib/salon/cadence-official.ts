@@ -9,23 +9,6 @@
 const PRICE_TAIL_RE =
   /\s*[-–—]?\s*(?:r\$\s*)?\d{1,5}(?:[.,]\d{2})?(?:\s*(?:tabela|tab\.?))?\s*$/i
 
-/**
- * Família oficial sem ciclo (`days: null`). Hoje só Make.
- * `\bmake\b` não casa "máscara"; "makeup" / "maquiagem" / "make up" entram à parte.
- * A fila Sem ritmo (SQL em contact-summary) espelha estes padrões:
- * null aqui não é cadência ausente.
- */
-export const OFFICIAL_NO_CYCLE_KEY_WORDS = ['make'] as const
-export const OFFICIAL_NO_CYCLE_KEY_INCLUDES = ['maquiagem', 'makeup', 'make up'] as const
-
-/** `key` já passou por `cadenceMatchKey`. */
-export function cadenceKeyIsOfficialNoCycle(key: string): boolean {
-  for (const word of OFFICIAL_NO_CYCLE_KEY_WORDS) {
-    if (new RegExp(`\\b${word}\\b`).test(key)) return true
-  }
-  return OFFICIAL_NO_CYCLE_KEY_INCLUDES.some((part) => key.includes(part))
-}
-
 /** Normaliza nome Avec (tira preço, acento, pontuação) para match. */
 export function cadenceMatchKey(name: string): string {
   return name
@@ -55,7 +38,11 @@ const RULES: Array<OfficialCadenceRule & { test: (key: string) => boolean }> = [
     id: 'make',
     label: 'Make',
     days: null,
-    test: (k) => cadenceKeyIsOfficialNoCycle(k),
+    test: (k) =>
+      /\bmake\b/.test(k) ||
+      k.includes('maquiagem') ||
+      k.includes('makeup') ||
+      k.includes('make up'),
   },
   {
     id: 'brow_lamination',
@@ -210,14 +197,6 @@ export function resolveOfficialCadenceDays(name: string): number | null | undefi
   const rule = matchOfficialCadenceRule(name)
   if (!rule) return undefined
   return rule.days
-}
-
-/**
- * Tabela oficial disse sem ciclo (`days: null`).
- * Diferente de `undefined` (família não reconhecida) e de placeholder Atendimento.
- */
-export function isOfficialNoCycleServiceName(name: string): boolean {
-  return resolveOfficialCadenceDays(name) === null
 }
 
 /** Defaults antigos por categoria — candidatos a sobrescrita no backfill. */
