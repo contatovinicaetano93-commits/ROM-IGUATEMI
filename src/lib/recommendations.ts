@@ -119,3 +119,24 @@ export function computeRecommendations(enriched: EnrichedService[]): Recommendat
 
   return recs
 }
+
+const PRIMARY_REC_ORDER: RecommendationType[] = [
+  'overdue',
+  'due_soon',
+  'scheduled',
+  'upsell',
+  'crosssell',
+]
+
+/** Uma ação só para a ficha Contatos — evita repetir atraso 3×. */
+export function pickPrimaryRecommendation(
+  recs: Recommendation[],
+): Recommendation | null {
+  if (recs.length === 0) return null
+  for (const type of PRIMARY_REC_ORDER) {
+    const hit = recs.find((r) => r.type === type)
+    if (hit) return hit
+  }
+  return recs[0] ?? null
+}
+

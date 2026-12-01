@@ -37,6 +37,7 @@ import { CATEGORY_LABEL } from '@/lib/salon/constants'
 import { apiFetch } from '@/lib/api-client'
 import { useClientSession } from '../../_components/SessionProvider'
 import { buildClientWhatsAppMessage } from '@/lib/whatsapp/client-message'
+import { pickPrimaryRecommendation } from '@/lib/recommendations'
 import { LastVisitCard, type LastVisitData } from '../../_components/LastVisitCard'
 import { contactReturnLabel, sanitizeContactReturnTo } from '@/lib/auth-redirect'
 
@@ -248,7 +249,8 @@ function ContactDetailPageContent() {
   const [scheduleFor, setScheduleFor] = useState<Service | null>(null)
   const [mutationError, setMutationError] = useState<string | null>(null)
   const [mutationOk, setMutationOk] = useState<string | null>(null)
-  const [showDetails, setShowDetails] = useState(false)
+  const [showDetails, setShowDetails] = useState(true)
+  const [statusOpen, setStatusOpen] = useState(false)
   const [visitsLoadingMore, setVisitsLoadingMore] = useState(false)
   const { session } = useClientSession()
   const isAdmin = Boolean(session?.can_view_revenue)
@@ -467,14 +469,20 @@ function ContactDetailPageContent() {
     }
     return false
   })()
+  const primaryRec = pickPrimaryRecommendation(recommendations)
   const clientWhatsAppText = buildClientWhatsAppMessage({
     contact,
     services,
-    recommendations,
+    recommendations: primaryRec ? [primaryRec] : [],
   })
   const clientWhatsAppHref = contact.phone
     ? whatsAppUrl(contact.phone, clientWhatsAppText)
     : null
+  const sortedServices = [...services].sort((a, b) => {
+    const rank = (s: Service) =>
+      s.state === 'overdue' ? 0 : s.state === 'due_soon' ? 1 : s.state === 'no_cadence' ? 3 : 2
+    return rank(a) - rank(b)
+  })
 
   return (
     <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-5 px-5 py-6 lg:gap-8 lg:px-8 lg:py-8">
@@ -562,79 +570,140 @@ function ContactDetailPageContent() {
             <p className="text-[0.65rem] uppercase tracking-wide text-muted">Manicure preferida</p>
             <p className="mt-1 flex items-center gap-1.5 text-sm font-medium">
               <Hand size={14} className="shrink-0 text-gold" />
-              {contact.preferred_manicurist?.trim() || 'Ainda não informada'}
+              {contact.preferred_manicurist?.trim() || '—'}
             </p>
           </div>
           <div className="rounded-xl border border-border bg-surface/80 px-3 py-2.5">
             <p className="text-[0.65rem] uppercase tracking-wide text-muted">Cabeleireiro preferido</p>
             <p className="mt-1 flex items-center gap-1.5 text-sm font-medium">
               <Scissors size={14} className="shrink-0 text-gold" />
-              {contact.preferred_hairstylist?.trim() || 'Ainda não informado'}
+              {contact.preferred_hairstylist?.trim() || '—'}
             </p>
           </div>
         </div>
       </div>
 
+      {/* Próxima ação — única na coluna de recepção */}
+      <div
+        className={`rounded-2xl border p-4 ${
+          primaryRec
+            ? REC_TONE[primaryRec.type] ?? 'border-border bg-card'
+            : 'border-border bg-card'
+        }`}
+      >
+        <p className="text-[0.65rem] font-semibold uppercase tracking-[0.18em] text-muted">
+          Próxima ação
+        </p>
+        {primaryRec ? (
+          <>
+            <p className="mt-1.5 text-sm font-semibold">{primaryRec.title}</p>
+            <p className="mt-0.5 text-xs leading-relaxed text-foreground/80">{primaryRec.detail}</p>
+          </>
+        ) : (
+          <p className="mt-1.5 text-sm text-muted">Sem urgência de retorno — carteira em dia.</p>
+        )}
+        {clientWhatsAppHref ? (
+          <a
+            href={clientWhatsAppHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Abrir WhatsApp"
+            onClick={() => {
+              posthog.capture('contact_whatsapp_opened')
+              void apiFetch('/api/reactivation/outreach', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  contactId: contact.id,
+                  surface: 'contact_detail',
+                  lastDoneAtAtSend: last_visit?.last_done_at ?? null,
+                }),
+              }).catch(() => {})
+            }}
+            className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl border border-success/40 bg-success/15 py-3.5 text-sm font-semibold text-success active:scale-[0.99]"
+          >
+            <MessageSquare size={16} />
+            WhatsApp
+          </a>
+        ) : null}
+      </div>
+
       <LastVisitCard visit={last_visit} />
 
-      {/* Ficha do cliente (Sprint 3) */}
-      {(client_stats.ticket_avg != null ||
-        client_stats.cadence_avg_days != null ||
-        client_stats.completed_services_count > 0) && (
-        <div className="grid grid-cols-2 gap-2">
-          <div className="rounded-xl border border-border bg-surface/80 px-3 py-2.5">
-            <p className="text-[0.65rem] uppercase tracking-wide text-muted">Ticket médio</p>
-            <p className="mt-1 text-sm font-semibold tabular-nums">
-              {client_stats.ticket_avg != null ? formatCurrency(client_stats.ticket_avg) : '—'}
-            </p>
-          </div>
-          <div className="rounded-xl border border-border bg-surface/80 px-3 py-2.5">
-            <p className="text-[0.65rem] uppercase tracking-wide text-muted">Cadência esperada</p>
-            <p className="mt-1 text-sm font-semibold tabular-nums">
-              {client_stats.cadence_avg_days != null ? `${client_stats.cadence_avg_days}d` : '—'}
-            </p>
-          </div>
-          <div className="rounded-xl border border-border bg-surface/80 px-3 py-2.5">
-            <p className="text-[0.65rem] uppercase tracking-wide text-muted">Serviços realizados</p>
-            <p className="mt-1 text-sm font-semibold tabular-nums">{client_stats.completed_services_count}</p>
-          </div>
-          <div className="rounded-xl border border-border bg-surface/80 px-3 py-2.5">
-            <p className="text-[0.65rem] uppercase tracking-wide text-muted">
-              LTV projetado (2a)
-            </p>
-            <p className="mt-1 text-sm font-semibold tabular-nums">
-              {client_stats.ltv_projection != null ? formatCurrency(client_stats.ltv_projection) : '—'}
-            </p>
-          </div>
+      <div className="grid grid-cols-2 gap-2">
+        <div className="rounded-xl border border-border bg-surface/80 px-3 py-2.5">
+          <p className="text-[0.65rem] uppercase tracking-wide text-muted">Ticket médio</p>
+          <p className="mt-1 text-sm font-semibold tabular-nums">
+            {client_stats.ticket_avg != null ? formatCurrency(client_stats.ticket_avg) : '—'}
+          </p>
         </div>
-      )}
+        <div className="rounded-xl border border-border bg-surface/80 px-3 py-2.5">
+          <p className="text-[0.65rem] uppercase tracking-wide text-muted">Cadência esperada</p>
+          <p className="mt-1 text-sm font-semibold tabular-nums">
+            {client_stats.cadence_avg_days != null ? `${client_stats.cadence_avg_days}d` : '—'}
+          </p>
+        </div>
+        <div className="rounded-xl border border-border bg-surface/80 px-3 py-2.5">
+          <p className="text-[0.65rem] uppercase tracking-wide text-muted">Serviços realizados</p>
+          <p className="mt-1 text-sm font-semibold tabular-nums">
+            {client_stats.completed_services_count > 0
+              ? client_stats.completed_services_count
+              : '—'}
+          </p>
+        </div>
+        <div className="rounded-xl border border-border bg-surface/80 px-3 py-2.5">
+          <p className="text-[0.65rem] uppercase tracking-wide text-muted">LTV projetado (2a)</p>
+          <p className="mt-1 text-sm font-semibold tabular-nums">
+            {client_stats.ltv_projection != null
+              ? formatCurrency(client_stats.ltv_projection)
+              : '—'}
+          </p>
+        </div>
+      </div>
       {client_stats.ltv_projection != null && (
         <p className="-mt-3 text-[0.65rem] text-muted">
           LTV é projeção (ticket médio × frequência × 2 anos), não histórico real de gasto.
         </p>
       )}
 
-      {/* Status guiado */}
-      <SectionCard title="Status do atendimento">
-        <div className="no-scrollbar flex gap-2 overflow-x-auto">
-          {STATUS_FLOW.map((s) => {
-            const active = contact.status === s
-            return (
-              <button
-                key={s}
-                onClick={() => changeStatus(s)}
-                className={`shrink-0 rounded-full border px-3 py-1.5 text-xs transition-colors ${
-                  active ? 'border-gold bg-gold/15 text-gold' : 'border-border text-muted active:text-foreground'
-                }`}
-              >
-                {STATUS_LABEL[s] ?? s}
-              </button>
-            )
-          })}
-        </div>
-      </SectionCard>
+      {/* Funil — recolhido por padrão (não compete com Próxima ação) */}
+      <div className="rounded-2xl border border-border bg-card">
+        <button
+          type="button"
+          onClick={() => setStatusOpen((v) => !v)}
+          className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left"
+          aria-expanded={statusOpen}
+        >
+          <span className="text-sm font-semibold">
+            Status do atendimento
+            <span className="ml-2 text-xs font-normal text-muted">
+              {STATUS_LABEL[contact.status] ?? contact.status}
+            </span>
+          </span>
+          <span className="text-xs text-muted">{statusOpen ? 'Ocultar' : 'Alterar'}</span>
+        </button>
+        {statusOpen ? (
+          <div className="no-scrollbar flex gap-2 overflow-x-auto border-t border-border px-4 py-3">
+            {STATUS_FLOW.map((s) => {
+              const active = contact.status === s
+              return (
+                <button
+                  key={s}
+                  onClick={() => changeStatus(s)}
+                  className={`shrink-0 rounded-full border px-3 py-1.5 text-xs transition-colors ${
+                    active
+                      ? 'border-gold bg-gold/15 text-gold'
+                      : 'border-border text-muted active:text-foreground'
+                  }`}
+                >
+                  {STATUS_LABEL[s] ?? s}
+                </button>
+              )
+            })}
+          </div>
+        ) : null}
+      </div>
 
-      {/* Briefing IA pro backstaff */}
       <SectionCard title="Briefing do backstaff">
         {briefError && (
           <p className="mb-3 rounded-xl border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
@@ -650,7 +719,7 @@ function ContactDetailPageContent() {
           </div>
         ) : (
           <p className="mb-3 text-sm text-muted">
-            Gere um resumo com as ações de cross-sell e up-sell recomendadas para este cliente.
+            Resumo interno (não vai no WhatsApp). Use depois da Próxima ação.
           </p>
         )}
         <div className="mt-3 flex flex-col gap-2 sm:flex-row">
@@ -675,39 +744,6 @@ function ContactDetailPageContent() {
         </div>
       </SectionCard>
 
-      {/* Recomendações — só a principal no modo recepção */}
-      {recommendations.length > 0 && (
-        <div className={`rounded-2xl border p-4 ${REC_TONE[recommendations[0].type] ?? 'border-border bg-card'}`}>
-          <p className="text-sm font-semibold">{recommendations[0].title}</p>
-          <p className="mt-0.5 text-xs leading-relaxed text-foreground/80">{recommendations[0].detail}</p>
-        </div>
-      )}
-
-      {clientWhatsAppHref && (
-        <a
-          href={clientWhatsAppHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          title="Abrir WhatsApp com mensagem pessoal de reativação"
-          onClick={() => {
-            posthog.capture('contact_whatsapp_opened')
-            void apiFetch('/api/reactivation/outreach', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contactId: contact.id,
-                surface: 'contact_detail',
-                lastDoneAtAtSend: last_visit?.last_done_at ?? null,
-              }),
-            }).catch(() => {})
-          }}
-          className="flex w-full items-center justify-center gap-2 rounded-2xl border border-success/40 bg-success/15 py-3.5 text-sm font-semibold text-success active:scale-[0.99]"
-        >
-          <MessageSquare size={16} />
-          Reativar no WhatsApp
-        </a>
-      )}
-
       <button
         type="button"
         onClick={() => setShowDetails((v) => !v)}
@@ -721,59 +757,85 @@ function ContactDetailPageContent() {
         <div className="flex flex-col gap-5 lg:col-span-7 lg:gap-6">
       {/* Serviços */}
       <SectionCard
-        title="Serviços & recorrência"
+        title="Serviços & ritmo"
         badge={
           <button onClick={() => setAddOpen(true)} className="flex items-center gap-1 text-xs font-semibold text-gold">
             <Plus size={14} /> Adicionar
           </button>
         }
       >
-        <div className="flex flex-col gap-3">
-          {services.length === 0 && <p className="py-4 text-center text-sm text-muted">Nenhum serviço cadastrado.</p>}
-          {services.map((s) => (
-            <div key={s.id} className="rounded-xl border border-border bg-surface p-3">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium">{s.name}</p>
-                  <p className="mt-0.5 text-xs text-muted">
-                    {CATEGORY_LABEL[s.category] ?? s.category}
-                    {s.product ? ` · ${s.product}` : ''}
-                    {s.cadence_days && s.state !== 'no_cadence' ? ` · a cada ${s.cadence_days}d` : ''}
-                    {s.scheduled_at ? ` · ${fmtSchedule(s.scheduled_at)}` : ''}
-                  </p>
-                </div>
-                <ServiceStateBadge state={s.state} days={s.days_until} />
-              </div>
-              {s.scheduled_at && (
-                <p className="mt-2 inline-flex items-center gap-1 rounded-lg bg-sky-500/10 px-2 py-1 text-[0.65rem] font-medium text-sky-800">
-                  <Calendar size={11} /> Agendado: {fmtSchedule(s.scheduled_at)}
-                </p>
-              )}
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button
-                  onClick={() => markDone(s.id)}
-                  className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs text-foreground/90 active:bg-card"
-                >
-                  <Check size={13} /> Feito hoje
-                </button>
-                <button
-                  onClick={() => setScheduleFor(s)}
-                  className="flex items-center gap-1.5 rounded-lg border border-gold/30 bg-gold/10 px-3 py-1.5 text-xs text-gold active:bg-gold/20"
-                >
-                  <Calendar size={13} /> {s.scheduled_at ? 'Reagendar' : 'Agendar'}
-                </button>
-                {s.scheduled_at && (
-                  <button
-                    onClick={() => unschedule(s.id)}
-                    className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs text-muted active:bg-card"
-                  >
-                    <X size={13} /> Limpar
-                  </button>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
+        {sortedServices.length === 0 ? (
+          <p className="py-4 text-center text-sm text-muted">Nenhum serviço cadastrado.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[28rem] border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-border text-[0.65rem] uppercase tracking-wide text-muted">
+                  <th className="py-2 pr-2 font-semibold">Serviço</th>
+                  <th className="py-2 pr-2 font-semibold">Ritmo</th>
+                  <th className="py-2 pr-2 font-semibold">Última</th>
+                  <th className="py-2 pr-2 font-semibold">Próxima</th>
+                  <th className="py-2 font-semibold">Estado</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sortedServices.map((s) => (
+                  <tr key={s.id} className="border-b border-border/70 align-top last:border-0">
+                    <td className="py-2.5 pr-2">
+                      <p className="text-sm font-medium text-foreground">{s.name}</p>
+                      <p className="text-[0.65rem] text-muted">
+                        {CATEGORY_LABEL[s.category] ?? s.category}
+                        {s.product ? ` · ${s.product}` : ''}
+                      </p>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        <button
+                          onClick={() => markDone(s.id)}
+                          className="rounded-lg border border-border px-2 py-1 text-[0.65rem] text-foreground/90 active:bg-card"
+                        >
+                          Feito
+                        </button>
+                        <button
+                          onClick={() => setScheduleFor(s)}
+                          className="rounded-lg border border-gold/30 bg-gold/10 px-2 py-1 text-[0.65rem] text-gold"
+                        >
+                          {s.scheduled_at ? 'Reagendar' : 'Agendar'}
+                        </button>
+                        {s.scheduled_at ? (
+                          <button
+                            onClick={() => unschedule(s.id)}
+                            className="rounded-lg border border-border px-2 py-1 text-[0.65rem] text-muted"
+                          >
+                            Limpar
+                          </button>
+                        ) : null}
+                      </div>
+                    </td>
+                    <td className="py-2.5 pr-2 tabular-nums text-muted">
+                      {s.cadence_days != null && s.state !== 'no_cadence'
+                        ? `${s.cadence_days}d`
+                        : '—'}
+                    </td>
+                    <td className="py-2.5 pr-2 text-muted">
+                      {s.last_done_at
+                        ? new Date(s.last_done_at).toLocaleDateString('pt-BR')
+                        : '—'}
+                    </td>
+                    <td className="py-2.5 pr-2 text-muted">
+                      {s.scheduled_at
+                        ? fmtSchedule(s.scheduled_at)
+                        : s.next_due_at
+                          ? new Date(s.next_due_at).toLocaleDateString('pt-BR')
+                          : '—'}
+                    </td>
+                    <td className="py-2.5">
+                      <ServiceStateBadge state={s.state} days={s.days_until} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </SectionCard>
 
       {/* Histórico de serviços realizados (log append-only desde o deploy) */}
