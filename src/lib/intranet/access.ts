@@ -7,7 +7,11 @@ import {
 import type { AuthRole } from '@/lib/auth'
 
 function isFinanceAllowedAdminApi(pathname: string) {
-  return pathname === '/api/admin/revenue-backfill' || pathname === '/api/admin/analytics-backfill'
+  return (
+    pathname === '/api/admin/revenue-backfill' ||
+    pathname === '/api/admin/analytics-backfill' ||
+    pathname === '/api/admin/cadence-official-backfill'
+  )
 }
 
 export function isFinancePath(pathname: string) {

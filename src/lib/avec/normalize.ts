@@ -1,5 +1,6 @@
 import { createHash } from 'crypto'
 import { isCadencePlaceholderServiceName } from '@/lib/salon/cadence-placeholder'
+import { resolveOfficialCadenceDays } from '@/lib/salon/cadence-official'
 import { toSalonDateIso } from '@/lib/salon/format'
 
 export { isCadencePlaceholderServiceName } from '@/lib/salon/cadence-placeholder'
@@ -1407,20 +1408,19 @@ export function guessServiceCategory(name: string): AvecServiceCategory {
 }
 
 /**
- * Cadência padrão (dias) por categoria — usada no sync Avec quando o salão
- * ainda não definiu cadence_days. Sem isso, Contatos/playbook ficam sem
- * overdue/due_soon (next_due_at calculado só com cadence).
+ * Fallback por categoria só quando o nome não casa na cadência oficial ROM.
+ * Mantido para SKUs Avec sem família conhecida.
  */
 export function defaultCadenceDaysForCategory(category: AvecServiceCategory): number {
   switch (category) {
     case 'corte':
-      return 35
+      return 150
     case 'coloracao':
-      return 60
+      return 15
     case 'tratamento':
-      return 45
+      return 7
     case 'bem_estar':
-      return 28
+      return 7
     case 'outro':
       return 30
     default: {
@@ -1431,10 +1431,12 @@ export function defaultCadenceDaysForCategory(category: AvecServiceCategory): nu
 }
 
 /**
- * Cadência padrão pelo nome. Placeholder genérico (ex.: "Atendimento") → null:
- * não inventa ciclo de retorno para linha de fallback do sync.
+ * Cadência pelo nome: tabela oficial ROM primeiro; placeholder → null;
+ * senão fallback por categoria.
  */
 export function defaultCadenceDaysForServiceName(name: string): number | null {
   if (isCadencePlaceholderServiceName(name)) return null
+  const official = resolveOfficialCadenceDays(name)
+  if (official !== undefined) return official
   return defaultCadenceDaysForCategory(guessServiceCategory(name))
 }
