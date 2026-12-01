@@ -149,6 +149,8 @@ describe('firstNameCompatible / namesLooselyMatch', () => {
 
   it('não mistura Mauri Lima com Maurício De Carvalho Lima', () => {
     expect(firstNameCompatible('mauri', 'mauricio')).toBe(false)
+    expect(firstNameCompatible('patri', 'patricia')).toBe(true)
+    expect(firstNameCompatible('leti', 'leticia')).toBe(true)
     expect(
       namesLooselyMatch(
         occupancyMergeKey('Mauri Lima'),

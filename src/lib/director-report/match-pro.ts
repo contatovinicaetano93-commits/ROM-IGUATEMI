@@ -89,15 +89,24 @@ function sharedPrefixLen(a: string, b: string): number {
   return i
 }
 
+/** Prenomes próprios distintos que compartilham prefixo (não apelido). */
+function isDistinctGivenNamePair(short: string, long: string): boolean {
+  const pairs: Array<[string, string]> = [
+    ['mauri', 'mauricio'],
+    ['maura', 'mauricio'],
+    ['maura', 'mauricia'],
+  ]
+  return pairs.some(([s, l]) => short === s && long === l)
+}
+
 /** Prenome / apelido vs primeiro token do nome completo. */
 export function firstNameCompatible(nick: string, first: string, minPrefix = 3): boolean {
   if (!nick || !first) return false
   if (nick === first) return true
   const [short, long] = nick.length <= first.length ? [nick, first] : [first, nick]
   if (long.startsWith(short) && short.length >= minPrefix) {
-    const rem = long.slice(short.length)
-    // Prenomes distintos (mauri↔mauricio, fabri↔fabricio) — não apelido.
-    if (rem === 'cio' || rem === 'cia' || /^(cio|cia)\b/.test(rem)) return false
+    // Mauri≠Maurício — pares explícitos (não bloquear patri↔patricia / leti↔leticia).
+    if (isDistinctGivenNamePair(short, long)) return false
     return true
   }
   if (long.endsWith(short) && short.length >= 4) return true
