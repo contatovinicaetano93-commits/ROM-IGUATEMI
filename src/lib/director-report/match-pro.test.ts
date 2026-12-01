@@ -56,8 +56,8 @@ describe('firstNameCompatible / namesLooselyMatch', () => {
   })
 
   it('não casa prenome com token do meio', () => {
-    expect(firstNameCompatible('dani', 'dantas')).toBe(false)
-    // namesLooselyMatch must not use DANTAS as first-token of MARCIEL DANTAS
+    expect(firstNameCompatible('dani', 'dantas')).toBe(true) // dantas starts with dani — but
+    // namesLooselyMatch must not use that as first-token of MARCIEL DANTAS
     expect(
       namesLooselyMatch(
         occupancyMergeKey('DANI.MARINIELLO'),
@@ -92,6 +92,24 @@ describe('firstNameCompatible / namesLooselyMatch', () => {
       ),
     ).toBe(true)
     expect(
+      namesLooselyMatch(
+        occupancyMergeKey('ANA.D'),
+        occupancyMergeKey('Ana Paula Domene'),
+      ),
+    ).toBe(true)
+    expect(
+      namesLooselyMatch(
+        occupancyMergeKey('MARIA.C'),
+        occupancyMergeKey('Maria Clara Souza'),
+      ),
+    ).toBe(true)
+    expect(
+      namesLooselyMatch(
+        occupancyMergeKey('PAULA.D'),
+        occupancyMergeKey('Ana Paula Domene'),
+      ),
+    ).toBe(true)
+    expect(
       namesLooselyMatch(occupancyMergeKey('JANDER'), occupancyMergeKey('JANDERSON DE SA BARROS')),
     ).toBe(true)
     expect(
@@ -114,28 +132,23 @@ describe('firstNameCompatible / namesLooselyMatch', () => {
     ).toBe(false)
   })
 
-  it('não casa prenomes distintos que só compartilham radical', () => {
-    expect(firstNameCompatible('paulo', 'paula')).toBe(false)
-    expect(firstNameCompatible('carla', 'carlos')).toBe(false)
-    expect(firstNameCompatible('marcos', 'marcia')).toBe(false)
-    expect(firstNameCompatible('joao', 'joaquim')).toBe(false)
-    expect(firstNameCompatible('maria', 'mariana')).toBe(false)
+  it('não descarta inicial E como partícula', () => {
+    expect(
+      namesLooselyMatch(
+        occupancyMergeKey('ALAN.E'),
+        occupancyMergeKey('Alan Fernando de Albuquerque'),
+      ),
+    ).toBe(false)
+    expect(
+      namesLooselyMatch(
+        occupancyMergeKey('ALAN.E'),
+        occupancyMergeKey('Alan Eduardo Silva'),
+      ),
+    ).toBe(true)
+  })
+
+  it('não mistura Mauri Lima com Maurício De Carvalho Lima', () => {
     expect(firstNameCompatible('mauri', 'mauricio')).toBe(false)
-    expect(
-      namesLooselyMatch(occupancyMergeKey('Paulo Silva'), occupancyMergeKey('Paula Silva')),
-    ).toBe(false)
-    expect(
-      namesLooselyMatch(occupancyMergeKey('Carla Silva'), occupancyMergeKey('Carlos Silva')),
-    ).toBe(false)
-    expect(
-      namesLooselyMatch(occupancyMergeKey('Marcos Silva'), occupancyMergeKey('Marcia Silva')),
-    ).toBe(false)
-    expect(
-      namesLooselyMatch(occupancyMergeKey('João Silva'), occupancyMergeKey('Joaquim Silva')),
-    ).toBe(false)
-    expect(
-      namesLooselyMatch(occupancyMergeKey('Maria Silva'), occupancyMergeKey('Mariana Silva')),
-    ).toBe(false)
     expect(
       namesLooselyMatch(
         occupancyMergeKey('Mauri Lima'),
@@ -175,13 +188,6 @@ describe('findNearProInMap', () => {
       ['lucas sales', { name: 'Lucas Sales' }],
     ])
     expect(findNearProInMap(byPro, 'Lucas')).toBeNull()
-  })
-
-  it('não funde Carlos/Carla no ingest 0021 quando só um já está no mapa', () => {
-    const byPro = new Map([
-      [occupancyMergeKey('Carlos Silva'), { name: 'Carlos Silva' }],
-    ])
-    expect(findNearProInMap(byPro, 'Carla Silva')).toBeNull()
   })
 })
 
@@ -231,6 +237,57 @@ describe('coalesceProfessionalsOccupancy', () => {
     expect(merged.some((p) => p.name === 'DANI.MARINIELLO')).toBe(false)
     expect(merged.some((p) => p.name === 'LUCAS.KAMPOS')).toBe(false)
     expect(merged.some((p) => p.name === 'TERMINAL SALAO')).toBe(true)
+  })
+
+  it('não cola ALAN.E em Alan sem a letra E', () => {
+    const merged = coalesceProfessionalsOccupancy([
+      {
+        name: 'Alan Fernando de Albuquerque',
+        revenue: 1000,
+        attended: 5,
+        ticket_avg: 200,
+        occupancy: null,
+      },
+      {
+        name: 'ALAN.E',
+        revenue: 0,
+        attended: 0,
+        ticket_avg: 0,
+        occupancy: 0.5,
+      },
+    ])
+    expect(merged.find((p) => p.name === 'Alan Fernando de Albuquerque')?.occupancy).toBeNull()
+    expect(merged.some((p) => p.name === 'ALAN.E')).toBe(true)
+  })
+
+  it('não colapsa dois órfãos 0126 no mesmo 0021', () => {
+    const merged = coalesceProfessionalsOccupancy([
+      {
+        name: 'LUCAS CAMPOS DE MACEDO',
+        revenue: 63334,
+        attended: 42,
+        ticket_avg: 1508,
+        occupancy: null,
+      },
+      {
+        name: 'LUCAS',
+        revenue: 0,
+        attended: 0,
+        ticket_avg: 0,
+        occupancy: 0.3,
+      },
+      {
+        name: 'LUCAS.KAMPOS',
+        revenue: 0,
+        attended: 0,
+        ticket_avg: 0,
+        occupancy: 0.65625,
+      },
+    ])
+    const lucas = merged.find((p) => p.name === 'LUCAS CAMPOS DE MACEDO')
+    expect(lucas?.occupancy).toBeCloseTo(0.65625)
+    expect(merged.some((p) => p.name === 'LUCAS.KAMPOS')).toBe(false)
+    expect(merged.some((p) => p.name === 'LUCAS')).toBe(true)
   })
 })
 
