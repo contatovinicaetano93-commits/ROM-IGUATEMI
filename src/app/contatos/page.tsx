@@ -76,7 +76,7 @@ function rangeForServicePreset(preset: ServiceDatePreset): { from: string | null
 type ListMode = 'reactivate' | 'ativados' | 'novos' | 'sem_servicos' | 'search'
 type ReactivateQueue = 'overdue' | 'due_soon' | 'scheduled' | 'no_cadence'
 /** Shell da carteira do pro — esconde abas lead (Novos/Ativados/Sem serviço). */
-type ProShell = 'pra_ligar' | 'por_servico' | 'buscar'
+type ProShell = 'pra_ligar' | 'todos' | 'por_servico' | 'buscar'
 
 type ContactsSyncMeta = {
   agenda_stale?: boolean
@@ -359,6 +359,12 @@ function ContatosPageContent() {
       return
     }
     setMode('search')
+    if (next === 'todos') {
+      setServiceFamily(null)
+      setServiceDatePreset('any')
+      setQuery('')
+      return
+    }
     if (next === 'por_servico') {
       setQuery('')
       return
@@ -366,6 +372,8 @@ function ContatosPageContent() {
     setServiceFamily(null)
     setServiceDatePreset('any')
   }
+
+  const listingTodos = isProWallet && proShell === 'todos'
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedQuery(query.trim()), 300)
@@ -398,7 +406,14 @@ function ContatosPageContent() {
     void (async () => {
       try {
         const hasUrlFilter = Boolean(urlChannel || urlStatus)
-        if (mode === 'search' && !debouncedQuery && !hasUrlFilter && !hasServiceFilter) {
+        // Buscar/por serviço vazios: só contagens. Aba Todos lista a carteira inteira (A–Z).
+        if (
+          mode === 'search' &&
+          !debouncedQuery &&
+          !hasUrlFilter &&
+          !hasServiceFilter &&
+          !listingTodos
+        ) {
           // Ainda puxa contagem de novos para o card.
           const countsRes = await apiFetch('/api/contacts?counts=1', { cache: 'no-store' })
           const countsJson = await countsRes.json()
@@ -424,12 +439,13 @@ function ContatosPageContent() {
         }
         const params = new URLSearchParams({
           sort:
-            mode === 'novos' || mode === 'sem_servicos'
+            listingTodos ||
+            mode === 'novos' ||
+            mode === 'sem_servicos' ||
+            (mode === 'search' && (hasUrlFilter || hasServiceFilter || listingTodos))
               ? 'name'
-              : mode === 'search' && (hasUrlFilter || hasServiceFilter)
-                ? 'name'
-                : 'urgency',
-          limit: mode === 'search' ? '100' : '250',
+              : 'urgency',
+          limit: listingTodos ? '500' : mode === 'search' ? '100' : '250',
         })
         if (mode === 'reactivate') {
           params.set('queue', queue)
@@ -446,7 +462,7 @@ function ContatosPageContent() {
           if (debouncedQuery) params.set('q', debouncedQuery)
           if (urlChannel) params.set('channel', urlChannel)
           if (urlStatus) params.set('status', urlStatus)
-          if (hasUrlFilter) params.set('limit', '250')
+          if (hasUrlFilter || listingTodos) params.set('limit', listingTodos ? '500' : '250')
           if (serviceFamily) {
             params.set('service', serviceFamily)
             if (serviceDateRange.from) params.set('last_done_from', serviceDateRange.from)
@@ -502,6 +518,7 @@ function ContatosPageContent() {
               else if (mode === 'novos') next.novos = total
               else if (mode === 'sem_servicos') next.sem_servicos = total
               else if (mode === 'ativados') next.ativados = total
+              else if (listingTodos) next.base_ativa = total
             }
             return next
           })
@@ -529,13 +546,18 @@ function ContatosPageContent() {
     hasServiceFilter,
     serviceDateRange.from,
     serviceDateRange.to,
+    listingTodos,
   ])
 
   const visible = contacts
   const hasUrlFilter = Boolean(urlChannel || urlStatus)
 
   const countLabel =
-    mode === 'search'
+    listingTodos
+      ? `${visible.length} contato${visible.length === 1 ? '' : 's'}${
+          totalInBase != null && totalInBase > visible.length ? ` de ${totalInBase}` : ''
+        } · A–Z`
+      : mode === 'search'
       ? debouncedQuery || hasUrlFilter || hasServiceFilter
         ? `${visible.length} contato${visible.length === 1 ? '' : 's'}${
             totalInBase != null && totalInBase > visible.length ? ` de ${totalInBase}` : ''
@@ -558,7 +580,9 @@ function ContatosPageContent() {
             }`
 
   const emptyCopy =
-    mode === 'search'
+    listingTodos
+      ? 'Nenhum contato na sua carteira ainda.'
+      : mode === 'search'
       ? debouncedQuery || hasUrlFilter || hasServiceFilter
         ? hasServiceFilter
           ? `Ninguém da sua carteira fez ${serviceFamilyLabel(serviceFamily || '')} nesse período.`
@@ -593,6 +617,8 @@ function ContatosPageContent() {
               ? queue === 'no_cadence'
                 ? 'Visita sem ritmo — defina cadência e chame no WhatsApp'
                 : 'Pra ligar: atrasados, vencendo (14d) e agendados da sua carteira'
+              : isProWallet && proShell === 'todos'
+                ? 'Toda a sua carteira, sem filtro de cadência · ordem A–Z'
               : isProWallet && proShell === 'por_servico'
                 ? hasServiceFilter
                   ? `${serviceFamilyLabel(serviceFamily || '')}${
@@ -686,7 +712,7 @@ function ContatosPageContent() {
         <div
           role="tablist"
           aria-label="Carteira do profissional"
-          className="grid grid-cols-3 gap-1 rounded-2xl border border-border bg-card p-1"
+          className="grid grid-cols-2 gap-1 rounded-2xl border border-border bg-card p-1 sm:grid-cols-4"
         >
           {(
             [
@@ -694,6 +720,11 @@ function ContatosPageContent() {
                 id: 'pra_ligar' as const,
                 label: 'Pra ligar',
                 count: queueCounts.overdue + queueCounts.due_soon,
+              },
+              {
+                id: 'todos' as const,
+                label: 'Todos',
+                count: queueCounts.base_ativa,
               },
               { id: 'por_servico' as const, label: 'Por serviço' },
               { id: 'buscar' as const, label: 'Buscar' },
@@ -1072,8 +1103,9 @@ function ContatosPageContent() {
             const serviceDoneParts = c.service_last_done_at
               ? fmtScheduleParts(c.service_last_done_at)
               : null
-            const secondaryLine =
-              mode === 'search' && hasServiceFilter && serviceDoneParts
+            const secondaryLine = listingTodos
+              ? c.top_action?.trim() || 'Na carteira'
+              : mode === 'search' && hasServiceFilter && serviceDoneParts
                 ? `${serviceFamilyLabel(serviceFamily || '')} · ${serviceDoneParts.date}`
                 : mode === 'ativados' && c.outreach_at
                 ? `Ativado há ${daysSinceOutreach(c.outreach_at)}d · ${serviceLine(c, q)}`
@@ -1106,17 +1138,19 @@ function ContatosPageContent() {
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="truncate text-sm font-medium">{c.name || c.phone || 'Sem nome'}</p>
-                        {urgencyBadge(
-                          mode === 'ativados'
-                            ? 'ativados'
-                            : mode === 'novos'
-                            ? 'novos'
-                            : mode === 'sem_servicos'
-                              ? 'sem_servicos'
-                              : mode === 'reactivate'
-                                ? queue
-                                : q,
-                        )}
+                        {listingTodos
+                          ? null
+                          : urgencyBadge(
+                              mode === 'ativados'
+                                ? 'ativados'
+                                : mode === 'novos'
+                                  ? 'novos'
+                                  : mode === 'sem_servicos'
+                                    ? 'sem_servicos'
+                                    : mode === 'reactivate'
+                                      ? queue
+                                      : q,
+                            )}
                       </div>
                       <p className="mt-0.5 truncate text-xs text-muted">
                         {c.phone ? (
