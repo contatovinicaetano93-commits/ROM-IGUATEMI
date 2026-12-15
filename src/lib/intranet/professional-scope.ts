@@ -8,9 +8,11 @@ import { findEmployeeById } from '@/lib/employees'
 
 /**
  * Nome Avec vinculado ao colaborador logado.
- * Com `professional_name`, a carteira é só clientes ligados a esse nome
- * (preferência / serviços / visitas) — inclusive Dono/financeiro com vínculo
- * Avec (ex.: Romeu). Sem vínculo, Recepção/staff vê a base da unidade.
+ * Com `professional_name`, a carteira de Contatos é só quem tem esse profissional
+ * como preferência (cabelo/manicure) — inclusive Dono/financeiro com vínculo Avec
+ * (ex.: Romeu). Quem ele só atendeu uma vez, com preferido de outro, não entra.
+ * Agenda / Meu dia continuam filtrando pelo nome no serviço do dia.
+ * Sem vínculo, Recepção/staff vê a base da unidade.
  */
 export async function resolveSessionProfessionalScope(
   session: AuthSession | null | undefined,
@@ -100,39 +102,37 @@ export async function listMatchingProfessionalNameVariants(
 }
 
 /**
- * Contatos do profissional: preferência (cabelo/manicure) ou serviço/visita
- * em qualquer variante de nome Avec que case com o vínculo do colaborador.
+ * Variantes de um único profissional (sem listas Avec "A,B,C") — usadas em preferred_*.
+ */
+export function preferredProfessionalNameVariants(variants: readonly string[]): string[] {
+  return variants.filter((v) => {
+    const name = v.trim()
+    if (!name) return false
+    return splitProfessionalNameList(name).length === 1
+  })
+}
+
+/**
+ * Contatos do profissional = carteira de preferência (cabelo ou manicure)
+ * nas variantes de nome Avec do vínculo. Não inclui quem só aparece em
+ * serviço/visita histórico (evita clientes com preferido de outro pro).
  */
 export async function listContactIdsOwnedByProfessional(
   professionalName: string,
 ): Promise<string[]> {
-  const variants = await listMatchingProfessionalNameVariants(professionalName)
+  const variants = preferredProfessionalNameVariants(
+    await listMatchingProfessionalNameVariants(professionalName),
+  )
   if (variants.length === 0) return []
   const sql = getSql()
   const rows = (await sql`
-    select distinct id from (
-      select c.id
-      from contacts c
-      where c.anonymized_at is null
-        and (
-          trim(coalesce(c.preferred_hairstylist, '')) in ${sql(variants)}
-          or trim(coalesce(c.preferred_manicurist, '')) in ${sql(variants)}
-        )
-      union
-      select cs.contact_id as id
-      from client_services cs
-      join contacts c on c.id = cs.contact_id
-      where c.anonymized_at is null
-        and cs.professional_name is not null
-        and trim(cs.professional_name) in ${sql(variants)}
-      union
-      select csv.contact_id as id
-      from client_service_visits csv
-      join contacts c on c.id = csv.contact_id
-      where c.anonymized_at is null
-        and csv.professional_name is not null
-        and trim(csv.professional_name) in ${sql(variants)}
-    ) owned
+    select distinct c.id
+    from contacts c
+    where c.anonymized_at is null
+      and (
+        trim(coalesce(c.preferred_hairstylist, '')) in ${sql(variants)}
+        or trim(coalesce(c.preferred_manicurist, '')) in ${sql(variants)}
+      )
   `) as { id: string }[]
   return rows.map((row) => row.id)
 }
@@ -141,36 +141,20 @@ export async function contactBelongsToProfessional(
   contactId: string,
   professionalName: string,
 ): Promise<boolean> {
-  const variants = await listMatchingProfessionalNameVariants(professionalName)
+  const variants = preferredProfessionalNameVariants(
+    await listMatchingProfessionalNameVariants(professionalName),
+  )
   if (variants.length === 0) return false
   const sql = getSql()
   const rows = (await sql`
     select 1 as ok
-    where exists (
-      select 1 from contacts c
-      where c.id = ${contactId}::uuid
-        and c.anonymized_at is null
-        and (
-          trim(coalesce(c.preferred_hairstylist, '')) in ${sql(variants)}
-          or trim(coalesce(c.preferred_manicurist, '')) in ${sql(variants)}
-        )
-    )
-    or exists (
-      select 1 from client_services cs
-      join contacts c on c.id = cs.contact_id
-      where cs.contact_id = ${contactId}::uuid
-        and c.anonymized_at is null
-        and cs.professional_name is not null
-        and trim(cs.professional_name) in ${sql(variants)}
-    )
-    or exists (
-      select 1 from client_service_visits csv
-      join contacts c on c.id = csv.contact_id
-      where csv.contact_id = ${contactId}::uuid
-        and c.anonymized_at is null
-        and csv.professional_name is not null
-        and trim(csv.professional_name) in ${sql(variants)}
-    )
+    from contacts c
+    where c.id = ${contactId}::uuid
+      and c.anonymized_at is null
+      and (
+        trim(coalesce(c.preferred_hairstylist, '')) in ${sql(variants)}
+        or trim(coalesce(c.preferred_manicurist, '')) in ${sql(variants)}
+      )
     limit 1
   `) as { ok: number }[]
   return rows.length > 0
