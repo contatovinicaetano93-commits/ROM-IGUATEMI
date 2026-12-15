@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   filterByOwnedContactIds,
   filterByProfessionalName,
+  preferredProfessionalNameVariants,
   professionalNameOwns,
   professionalNamesMatch,
   professionalScopeCacheKey,
@@ -54,6 +55,21 @@ describe('filterByProfessionalName', () => {
       '4',
       '5',
     ])
+  })
+})
+
+describe('preferredProfessionalNameVariants', () => {
+  it('mantém só nomes de um profissional (carteira = preferidos)', () => {
+    expect(
+      preferredProfessionalNameVariants([
+        'Ghabryel Flores Martins',
+        'GHABRYEL.F  MARTINS',
+        'GHABRYELMARTINS',
+        'ALINE BISPO PEREIRA,GHABRYEL.F  MARTINS',
+        'DORA,ROMEU FELIPE',
+        '  ',
+      ]),
+    ).toEqual(['Ghabryel Flores Martins', 'GHABRYEL.F  MARTINS', 'GHABRYELMARTINS'])
   })
 })
 
